@@ -121,9 +121,10 @@ async function rollDicePool(requests) {
     return;
   }
 
-  const [allItems, gridDpi] = await Promise.all([
+  const [allItems, gridDpi, canDelete] = await Promise.all([
     OBR.scene.items.getItems(),
     OBR.scene.grid.getDpi(),
+    OBR.player.hasPermission("PROP_DELETE"),
   ]);
 
   const token = allItems.find((item) => item.id === tokenId && item.layer === "CHARACTER");
@@ -153,31 +154,72 @@ async function rollDicePool(requests) {
     const rollUrl = absoluteUrl(rollPath(spec.id, color.id));
     const faceUrl = absoluteUrl(facePath(spec.id, face, color.id));
 
-    // Preload the landing face during the roll animation to prevent swap flicker.
-    preloadImage(faceUrl);
+    if (canDelete) {
+      // Zero-flash handoff: spawn the landed face at microscopic scale so
+      // Owlbear decodes & uploads its GPU texture while the roll clip plays on top.
+      const faceItem = buildImage(imageContent(faceUrl, "image/webp"), grid())
+        .name(`${spec.id} ${face}`)
+        .description(`${color.label} ${spec.id} showing ${face}`)
+        .layer("PROP")
+        .position(to)
+        .rotation(spin)
+        .scale({ x: 0.001, y: 0.001 })
+        .disableHit(true)
+        .metadata({
+          [DIE_KEY]: {
+            die: spec.id,
+            face,
+            color: color.id,
+            phase: "rolling",
+            ownerTokenId: tokenId,
+            spent: false,
+            baseScale,
+          },
+        })
+        .build();
 
-    const item = buildImage(imageContent(rollUrl, "video/webm"), grid())
-      .name(`${spec.id} ${face}`)
-      .description(`${color.label} ${spec.id} showing ${face}`)
-      .layer("PROP")
-      .position(to)
-      .rotation(spin)
-      .scale({ x: baseScale, y: baseScale })
-      .metadata({
-        [DIE_KEY]: {
-          die: spec.id,
-          face,
-          color: color.id,
-          phase: "rolling",
-          ownerTokenId: tokenId,
-          spent: false,
-          baseScale,
-        },
-      })
-      .build();
+      const rollOverlay = buildImage(imageContent(rollUrl, "video/webm"), grid())
+        .name(`${spec.id} rolling`)
+        .layer("PROP")
+        .position(to)
+        .rotation(spin)
+        .scale({ x: baseScale, y: baseScale })
+        .disableHit(true)
+        .locked(true)
+        .build();
 
-    builtItems.push(item);
-    landings.push({ id: item.id, faceUrl, duration });
+      builtItems.push(faceItem, rollOverlay);
+      landings.push({
+        id: faceItem.id,
+        overlayId: rollOverlay.id,
+        baseScale,
+        duration,
+      });
+    } else {
+      preloadImage(faceUrl);
+      const item = buildImage(imageContent(rollUrl, "video/webm"), grid())
+        .name(`${spec.id} ${face}`)
+        .description(`${color.label} ${spec.id} showing ${face}`)
+        .layer("PROP")
+        .position(to)
+        .rotation(spin)
+        .scale({ x: baseScale, y: baseScale })
+        .metadata({
+          [DIE_KEY]: {
+            die: spec.id,
+            face,
+            color: color.id,
+            phase: "rolling",
+            ownerTokenId: tokenId,
+            spent: false,
+            baseScale,
+          },
+        })
+        .build();
+
+      builtItems.push(item);
+      landings.push({ id: item.id, faceUrl, duration });
+    }
   }
 
   await OBR.scene.items.addItems(builtItems);
@@ -185,15 +227,29 @@ async function rollDicePool(requests) {
   for (const landing of landings) {
     setTimeout(async () => {
       try {
-        await OBR.scene.items.updateItems([landing.id], (items) => {
-          for (const draft of items) {
-            const meta = draft.metadata?.[DIE_KEY];
-            if (!meta) continue;
-            draft.image.url = landing.faceUrl;
-            draft.image.mime = "image/webp";
-            meta.phase = "landed";
-          }
-        });
+        if (landing.overlayId) {
+          // Reveal the already-decoded face first, then remove the roll video.
+          await OBR.scene.items.updateItems([landing.id], (items) => {
+            for (const draft of items) {
+              const meta = draft.metadata?.[DIE_KEY];
+              if (!meta) continue;
+              draft.scale = { x: landing.baseScale, y: landing.baseScale };
+              draft.disableHit = false;
+              meta.phase = "landed";
+            }
+          });
+          await OBR.scene.items.deleteItems([landing.overlayId]);
+        } else {
+          await OBR.scene.items.updateItems([landing.id], (items) => {
+            for (const draft of items) {
+              const meta = draft.metadata?.[DIE_KEY];
+              if (!meta) continue;
+              draft.image.url = landing.faceUrl;
+              draft.image.mime = "image/webp";
+              meta.phase = "landed";
+            }
+          });
+        }
       } catch {
         // Die may have been deleted before landing; ignore safely.
       }
@@ -205,7 +261,15 @@ async function rerollItems(items) {
   const dieItems = items.filter((item) => item.metadata?.[DIE_KEY]);
   if (dieItems.length === 0) return;
 
+  const [canCreate, canDelete] = await Promise.all([
+    OBR.player.hasPermission("PROP_CREATE"),
+    OBR.player.hasPermission("PROP_DELETE"),
+  ]);
+  const useOverlay = canCreate && canDelete;
+
   const updates = new Map();
+  const overlays = [];
+
   for (const item of dieItems) {
     const meta = item.metadata[DIE_KEY];
     const spec = dieById(meta.die);
@@ -214,31 +278,62 @@ async function rerollItems(items) {
 
     const face = randomFace(spec.sides);
     const faceUrl = absoluteUrl(facePath(spec.id, face, color.id));
-    preloadImage(faceUrl);
+    const rollUrl = absoluteUrl(rollPath(spec.id, color.id));
+    const spin = spinDegrees();
+    const baseScale = meta.baseScale ?? 1;
+    let overlayId = null;
+
+    if (useOverlay) {
+      const overlay = buildImage(imageContent(rollUrl, "video/webm"), grid())
+        .name(`${spec.id} rolling`)
+        .layer("PROP")
+        .position(item.position)
+        .rotation(spin)
+        .scale({ x: baseScale, y: baseScale })
+        .disableHit(true)
+        .locked(true)
+        .build();
+      overlays.push(overlay);
+      overlayId = overlay.id;
+    } else {
+      preloadImage(faceUrl);
+    }
 
     updates.set(item.id, {
       spec,
       color,
       face,
-      rollUrl: absoluteUrl(rollPath(spec.id, color.id)),
+      rollUrl,
       faceUrl,
-      spin: spinDegrees(),
+      spin,
+      baseScale,
+      overlayId,
       duration: rollDuration(),
     });
   }
 
   if (updates.size === 0) return;
 
+  if (overlays.length > 0) {
+    await OBR.scene.items.addItems(overlays);
+  }
+
   await OBR.scene.items.updateItems([...updates.keys()], (drafts) => {
     for (const draft of drafts) {
       const next = updates.get(draft.id);
       const meta = draft.metadata?.[DIE_KEY];
       if (!next || !meta) continue;
-      const base = meta.baseScale ?? 1;
-      draft.image.url = next.rollUrl;
-      draft.image.mime = "video/webm";
+      if (next.overlayId) {
+        draft.image.url = next.faceUrl;
+        draft.image.mime = "image/webp";
+        draft.scale = { x: 0.001, y: 0.001 };
+        draft.disableHit = true;
+      } else {
+        draft.image.url = next.rollUrl;
+        draft.image.mime = "video/webm";
+        draft.scale = { x: next.baseScale, y: next.baseScale };
+      }
       draft.rotation = next.spin;
-      draft.scale = { x: base, y: base };
       draft.text.plainText = "";
       draft.name = `${next.spec.id} ${next.face}`;
       draft.description = `${next.color.label} ${next.spec.id} showing ${next.face}`;
@@ -251,15 +346,28 @@ async function rerollItems(items) {
   for (const [id, next] of updates) {
     setTimeout(async () => {
       try {
-        await OBR.scene.items.updateItems([id], (drafts) => {
-          for (const draft of drafts) {
-            const meta = draft.metadata?.[DIE_KEY];
-            if (!meta) continue;
-            draft.image.url = next.faceUrl;
-            draft.image.mime = "image/webp";
-            meta.phase = "landed";
-          }
-        });
+        if (next.overlayId) {
+          await OBR.scene.items.updateItems([id], (drafts) => {
+            for (const draft of drafts) {
+              const meta = draft.metadata?.[DIE_KEY];
+              if (!meta) continue;
+              draft.scale = { x: next.baseScale, y: next.baseScale };
+              draft.disableHit = false;
+              meta.phase = "landed";
+            }
+          });
+          await OBR.scene.items.deleteItems([next.overlayId]);
+        } else {
+          await OBR.scene.items.updateItems([id], (drafts) => {
+            for (const draft of drafts) {
+              const meta = draft.metadata?.[DIE_KEY];
+              if (!meta) continue;
+              draft.image.url = next.faceUrl;
+              draft.image.mime = "image/webp";
+              meta.phase = "landed";
+            }
+          });
+        }
       } catch {
         // Die may have been deleted before landing.
       }
