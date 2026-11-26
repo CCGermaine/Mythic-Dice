@@ -228,9 +228,14 @@ async function rollDicePool(requests) {
     setTimeout(async () => {
       try {
         if (landing.overlayId) {
-          // Reveal the already-decoded face first, then remove the roll video.
-          await OBR.scene.items.updateItems([landing.id], (items) => {
+          // Atomic single-frame swap: reveal the pre-decoded face and hide the
+          // roll overlay in ONE updateItems commit so they never overlap or gap.
+          await OBR.scene.items.updateItems([landing.id, landing.overlayId], (items) => {
             for (const draft of items) {
+              if (draft.id === landing.overlayId) {
+                draft.visible = false;
+                continue;
+              }
               const meta = draft.metadata?.[DIE_KEY];
               if (!meta) continue;
               draft.scale = { x: landing.baseScale, y: landing.baseScale };
@@ -347,8 +352,12 @@ async function rerollItems(items) {
     setTimeout(async () => {
       try {
         if (next.overlayId) {
-          await OBR.scene.items.updateItems([id], (drafts) => {
+          await OBR.scene.items.updateItems([id, next.overlayId], (drafts) => {
             for (const draft of drafts) {
+              if (draft.id === next.overlayId) {
+                draft.visible = false;
+                continue;
+              }
               const meta = draft.metadata?.[DIE_KEY];
               if (!meta) continue;
               draft.scale = { x: next.baseScale, y: next.baseScale };

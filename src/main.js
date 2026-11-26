@@ -1,6 +1,11 @@
 import "./style.css";
 import OBR from "@owlbear-rodeo/sdk";
-import { isSoundEnabled, playRollSound, setSoundEnabled } from "./audio.js";
+import {
+  isSoundEnabled,
+  playRollSound,
+  playTogglePreview,
+  setSoundEnabled,
+} from "./audio.js";
 import {
   COLORS,
   DEFAULT_COLOR,
@@ -357,8 +362,10 @@ async function sendRoll(entries) {
 }
 
 soundToggle.addEventListener("click", () => {
-  setSoundEnabled(!isSoundEnabled());
+  const next = !isSoundEnabled();
+  setSoundEnabled(next);
   paintSoundButton();
+  if (next) playTogglePreview();
 });
 
 for (const btn of scaleButtons) {
