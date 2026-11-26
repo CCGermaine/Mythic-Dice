@@ -233,6 +233,7 @@ async function rollDicePool(requests) {
           await OBR.scene.items.updateItems([landing.id, landing.overlayId], (items) => {
             for (const draft of items) {
               if (draft.id === landing.overlayId) {
+                draft.scale = { x: 0.0001, y: 0.0001 };
                 draft.visible = false;
                 continue;
               }
@@ -355,6 +356,7 @@ async function rerollItems(items) {
           await OBR.scene.items.updateItems([id, next.overlayId], (drafts) => {
             for (const draft of drafts) {
               if (draft.id === next.overlayId) {
+                draft.scale = { x: 0.0001, y: 0.0001 };
                 draft.visible = false;
                 continue;
               }

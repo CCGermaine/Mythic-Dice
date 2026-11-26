@@ -1,6 +1,11 @@
+import { absoluteUrl } from "./dice.js";
+
 const STORAGE_KEY = "mythic-dice:sound";
+const ROLL_SOUND_PATH = "/audio/dice-roll.mp3";
 
 let audioCtx = null;
+let decodedBuffer = null;
+let loadPromise = null;
 
 export function isSoundEnabled() {
   try {
@@ -32,78 +37,67 @@ async function getReadyAudioContext() {
   return audioCtx;
 }
 
-function scheduleDieTap(ctx, startTime, intensity) {
-  // 1. Crisp acrylic/resin click (filtered noise transient)
-  const clickDur = 0.048;
-  const sampleCount = Math.floor(ctx.sampleRate * clickDur);
-  const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
-  const data = buffer.getChannelData(0);
-  for (let i = 0; i < sampleCount; i++) {
-    const env = Math.pow(1 - i / sampleCount, 2.2);
-    data[i] = (Math.random() * 2 - 1) * env;
+async function loadRollBuffer(ctx) {
+  if (decodedBuffer) return decodedBuffer;
+  if (!loadPromise) {
+    loadPromise = fetch(absoluteUrl(ROLL_SOUND_PATH))
+      .then((res) => res.arrayBuffer())
+      .then((bytes) => ctx.decodeAudioData(bytes))
+      .then((buffer) => {
+        decodedBuffer = buffer;
+        return buffer;
+      })
+      .catch(() => {
+        loadPromise = null;
+        return null;
+      });
   }
-
-  const noise = ctx.createBufferSource();
-  noise.buffer = buffer;
-
-  const bandpass = ctx.createBiquadFilter();
-  bandpass.type = "bandpass";
-  bandpass.frequency.value = 1350 + Math.random() * 1450;
-  bandpass.Q.value = 1.1;
-
-  const clickGain = ctx.createGain();
-  clickGain.gain.setValueAtTime(0.55 * intensity, startTime);
-  clickGain.gain.exponentialRampToValueAtTime(0.001, startTime + clickDur);
-
-  noise.connect(bandpass);
-  bandpass.connect(clickGain);
-  clickGain.connect(ctx.destination);
-  noise.start(startTime);
-  noise.stop(startTime + clickDur);
-
-  // 2. Warm wooden table knock (short pitched body)
-  const knockDur = 0.055;
-  const osc = ctx.createOscillator();
-  osc.type = "triangle";
-  const baseFreq = 260 + Math.random() * 180;
-  osc.frequency.setValueAtTime(baseFreq, startTime);
-  osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.52, startTime + knockDur);
-
-  const knockGain = ctx.createGain();
-  knockGain.gain.setValueAtTime(0.32 * intensity, startTime);
-  knockGain.gain.exponentialRampToValueAtTime(0.001, startTime + knockDur);
-
-  osc.connect(knockGain);
-  knockGain.connect(ctx.destination);
-  osc.start(startTime);
-  osc.stop(startTime + knockDur);
+  return loadPromise;
 }
 
-/**
- * Synthesize a warm, audible tabletop dice clatter using Web Audio API.
- * Awaits AudioContext.resume() so the first click inside an iframe always plays.
- */
+function playHtmlAudioFallback(volume = 0.7) {
+  if (typeof Audio === "undefined") return;
+  try {
+    const audio = new Audio(absoluteUrl(ROLL_SOUND_PATH));
+    audio.volume = volume;
+    audio.playbackRate = 0.95 + Math.random() * 0.1;
+    audio.play().catch(() => {});
+  } catch {
+    // Ignore playback restrictions.
+  }
+}
+
 export async function playRollSound(count = 1) {
   if (!isSoundEnabled()) return;
   const ctx = await getReadyAudioContext();
-  if (!ctx) return;
+  if (!ctx) {
+    playHtmlAudioFallback();
+    return;
+  }
 
-  const taps = Math.min(10, 4 + count * 2);
-  let offset = 0;
+  const buffer = await loadRollBuffer(ctx);
+  if (!buffer) {
+    playHtmlAudioFallback();
+    return;
+  }
+
+  const layers = Math.min(3, Math.max(1, Math.ceil(count / 2)));
   const now = ctx.currentTime + 0.005;
 
-  for (let i = 0; i < taps; i++) {
-    const progress = i / Math.max(1, taps - 1);
-    const intensity = Math.max(0.28, 1 - progress * 0.62);
-    scheduleDieTap(ctx, now + offset, intensity);
-    // Natural decelerating bounce spacing (~35ms -> ~95ms)
-    offset += 0.036 + progress * 0.055 + Math.random() * 0.018;
+  for (let i = 0; i < layers; i++) {
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = 0.94 + Math.random() * 0.12;
+
+    const gain = ctx.createGain();
+    gain.gain.value = i === 0 ? 0.75 : 0.45;
+
+    source.connect(gain);
+    gain.connect(ctx.destination);
+    source.start(now + i * 0.075);
   }
 }
 
 export async function playTogglePreview() {
-  if (!isSoundEnabled()) return;
-  const ctx = await getReadyAudioContext();
-  if (!ctx) return;
-  scheduleDieTap(ctx, ctx.currentTime + 0.005, 0.7);
+  await playRollSound(1);
 }
