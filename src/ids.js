@@ -4,10 +4,16 @@ export function pluginKey(name) {
   return `${EXTENSION_ID}/${name}`;
 }
 
+// Persistent player metadata keys
 export const TOKEN_KEY = pluginKey("attachedTokenId");
 export const PENDING_KEY = pluginKey("attachPending");
 export const SNAPSHOT_KEY = pluginKey("attachSnapshot");
-export const ROLL_KEY = pluginKey("rollRequest");
-export const CLEAR_COLOR_KEY = pluginKey("clearColorRequest");
-export const DIE_KEY = pluginKey("die");
 export const COLOR_KEY = pluginKey("dieColor");
+export const SCALE_KEY = pluginKey("dieScale");
+
+// Scene item metadata key
+export const DIE_KEY = pluginKey("die");
+
+// Local broadcast channels (popover <-> background, no network sync)
+export const ROLL_CHANNEL = pluginKey("roll");
+export const CLEAR_CHANNEL = pluginKey("clear");

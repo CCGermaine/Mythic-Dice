@@ -10,14 +10,19 @@ https://ccgermaine.github.io/Mythic-Dice/manifest.json
 2. Paste the link above.
 3. Open your room, turn **Mythic Dice** on in the room's extension list, and click its icon.
 
-Dice land on the scene and stay there. Drag one with Owlbear's move tool.
+Dice land on the scene and stay there. Drag them with Owlbear's move tool.
 
 ## Roll
 
-1. Click **Attach to Token**, then click a character token.
-2. Pick a color: white, red, blue, green, or black.
-3. Click a die. Each click adds another die.
+1. Click **Attach to Token** and click a character token (or right-click any character token on the map and choose **Attach Mythic Dice**).
+2. Pick a color (`1–5`): white, red, blue, green, or black, and optional die size (**S / M / L**).
+3. **Left-click** a die to roll immediately, or **right-click** dice to queue a pool and click **Roll Pool**.
 
-Click **Attach to Token** again to choose a different character.
+## On the Table
 
-**Clear color dice** removes the dice of the selected color that you rolled from the attached token. Dice rolled by other players, and dice from a different token, stay. If the room does not allow deleting props, the dice stay and Owlbear tells you.
+Right-click any Mythic Die on the map to:
+- **Reroll** it in place.
+- **Mark Spent / Mark Active** (dims/labels spent Gambit dice and excludes them from the active readout).
+- **Face +1 / Face -1** for countdown or hazard dice.
+
+**Clear \<color\>** removes your dice of the selected color from the attached token; **All** removes all of your dice from that token. Dice rolled by other players and dice from other tokens stay. If the room does not allow deleting props, the dice stay and Owlbear tells you.

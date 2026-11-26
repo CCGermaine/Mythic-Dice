@@ -1,6 +1,6 @@
 {
   "name": "Mythic Dice",
-  "version": "0.0.4",
+  "version": "0.1.0",
   "manifest_version": 1,
   "description": "Mythic Bastionland dice that stay on the table.",
   "action": {

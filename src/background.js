@@ -1,49 +1,36 @@
 import OBR, { buildImage } from "@owlbear-rodeo/sdk";
 import {
+  DEFAULT_SCALE,
   DIE_SIZE,
-  SPAWN_RADIUS_PX,
+  SPENT_SCALE_FACTOR,
   absoluteUrl,
   colorById,
+  computeSpawnPoint,
   dieById,
   facePath,
   randomFace,
   rollDuration,
   rollPath,
   sameSelection,
+  scaleById,
   spinDegrees,
+  stepFace,
 } from "./dice.js";
 import {
+  CLEAR_CHANNEL,
   DIE_KEY,
+  EXTENSION_ID,
   PENDING_KEY,
-  ROLL_KEY,
+  ROLL_CHANNEL,
+  SCALE_KEY,
   SNAPSHOT_KEY,
   TOKEN_KEY,
-  CLEAR_COLOR_KEY,
 } from "./ids.js";
 
-const handledRolls = new Set();
+let cachedTokenId = null;
+let cachedScaleId = DEFAULT_SCALE;
+let currentPlayerId = null;
 let clearingTokenId = null;
-let lastTokenId = null;
-let rollCount = 0;
-
-function nextSpawnPoint(tokenId, tokenPos) {
-  if (tokenId !== lastTokenId) {
-    lastTokenId = tokenId;
-    rollCount = 0;
-  }
-  const index = rollCount;
-  rollCount++;
-  const ring = Math.floor(index / 8);
-  const ringRadius = SPAWN_RADIUS_PX + ring * 125;
-  const jitterDeg = Math.max(8, 20 - ring * 4);
-  const slotAngle = ((index % 8) / 8) * Math.PI * 2;
-  const jitterRad = (Math.random() - 0.5) * (jitterDeg / 180 * Math.PI);
-  const angle = slotAngle + jitterRad;
-  return {
-    x: tokenPos.x + Math.cos(angle) * ringRadius,
-    y: tokenPos.y + Math.sin(angle) * ringRadius,
-  };
-}
 
 function imageContent(url, mime) {
   return {
@@ -61,8 +48,34 @@ function grid() {
   };
 }
 
+function preloadImage(url) {
+  if (typeof Image === "undefined") return;
+  const img = new Image();
+  img.decoding = "async";
+  img.src = url;
+}
+
+function syncCachedPlayer(metadata) {
+  cachedTokenId = metadata?.[TOKEN_KEY] ?? null;
+  if (metadata?.[SCALE_KEY]) {
+    cachedScaleId = metadata[SCALE_KEY];
+  }
+}
+
+async function attachToken(token) {
+  clearingTokenId = null;
+  cachedTokenId = token.id;
+  await OBR.player.setMetadata({
+    [TOKEN_KEY]: token.id,
+    [PENDING_KEY]: false,
+    [SNAPSHOT_KEY]: [],
+  });
+  const name = token.name || "token";
+  OBR.notification.show(`Attached to ${name}`);
+}
+
 async function attachFromSelection(player) {
-  if (!player.metadata[PENDING_KEY]) return;
+  if (!player.metadata?.[PENDING_KEY]) return;
   if (!(await OBR.scene.isReady())) return;
 
   const selection = player.selection ?? [];
@@ -79,23 +92,13 @@ async function attachFromSelection(player) {
   const token = items.find((item) => item.layer === "CHARACTER");
   if (!token) return;
 
-  clearingTokenId = null;
-  await OBR.player.setMetadata({
-    [TOKEN_KEY]: token.id,
-    [PENDING_KEY]: false,
-    [SNAPSHOT_KEY]: [],
-  });
-  const name = token.name || "token";
-  OBR.notification.show(`Attached to ${name}`);
+  await attachToken(token);
 }
 
-async function rollDie(tokenId, dieId, colorId) {
-  const spec = dieById(dieId);
-  const color = colorById(colorId);
-  if (!spec || !color) {
-    OBR.notification.show("That die or color is not in this set.");
-    return;
-  }
+async function rollDicePool(requests) {
+  if (!Array.isArray(requests) || requests.length === 0) return;
+
+  const tokenId = cachedTokenId;
   if (!tokenId) {
     OBR.notification.show("Attach a character token first.");
     return;
@@ -109,91 +112,211 @@ async function rollDie(tokenId, dieId, colorId) {
     return;
   }
 
-  const [token] = await OBR.scene.items.getItems([tokenId]);
+  const valid = requests
+    .map((req) => ({ spec: dieById(req?.die), color: colorById(req?.color) }))
+    .filter((entry) => entry.spec && entry.color);
+
+  if (valid.length === 0) {
+    OBR.notification.show("That die or color is not in this set.");
+    return;
+  }
+
+  const [allItems, gridDpi] = await Promise.all([
+    OBR.scene.items.getItems(),
+    OBR.scene.grid.getDpi(),
+  ]);
+
+  const token = allItems.find((item) => item.id === tokenId && item.layer === "CHARACTER");
   if (!token) {
+    cachedTokenId = null;
     await OBR.player.setMetadata({ [TOKEN_KEY]: null });
     OBR.notification.show("The attached token is not on this scene.");
     return;
   }
 
-  const face = randomFace(spec.sides);
-  const to = nextSpawnPoint(tokenId, token.position);
-  const duration = rollDuration();
-  const spin = spinDegrees();
-  const rollUrl = absoluteUrl(rollPath(spec.id, color.id));
-  const faceUrl = absoluteUrl(facePath(spec.id, face, color.id));
+  const occupied = allItems
+    .filter((item) => item.layer === "PROP" && item.metadata?.[DIE_KEY])
+    .map((item) => item.position);
 
-  const item = buildImage(imageContent(rollUrl, "video/webm"), grid())
-    .name(`${spec.id} ${face}`)
-    .description(`${color.label} ${spec.id} showing ${face}`)
-    .layer("PROP")
-    .position(to)
-    .rotation(spin)
-    .metadata({
-      [DIE_KEY]: {
-        die: spec.id,
-        face,
-        color: color.id,
-        phase: "rolling",
-        ownerTokenId: tokenId,
-      },
-    })
-    .build();
+  const scaleSpec = scaleById(cachedScaleId);
+  const baseScale = scaleSpec.scale;
+  const builtItems = [];
+  const landings = [];
 
-  await OBR.scene.items.addItems([item]);
+  for (const { spec, color } of valid) {
+    const face = randomFace(spec.sides);
+    const to = computeSpawnPoint(token.position, occupied, gridDpi);
+    occupied.push(to);
 
-  await new Promise((resolve) => setTimeout(resolve, duration));
+    const duration = rollDuration();
+    const spin = spinDegrees();
+    const rollUrl = absoluteUrl(rollPath(spec.id, color.id));
+    const faceUrl = absoluteUrl(facePath(spec.id, face, color.id));
 
-  await OBR.scene.items.updateItems([item.id], (items) => {
-    for (const draft of items) {
-      draft.image.url = faceUrl;
-      draft.image.mime = "image/webp";
-      draft.metadata[DIE_KEY].phase = "landed";
+    // Preload the landing face during the roll animation to prevent swap flicker.
+    preloadImage(faceUrl);
+
+    const item = buildImage(imageContent(rollUrl, "video/webm"), grid())
+      .name(`${spec.id} ${face}`)
+      .description(`${color.label} ${spec.id} showing ${face}`)
+      .layer("PROP")
+      .position(to)
+      .rotation(spin)
+      .scale({ x: baseScale, y: baseScale })
+      .metadata({
+        [DIE_KEY]: {
+          die: spec.id,
+          face,
+          color: color.id,
+          phase: "rolling",
+          ownerTokenId: tokenId,
+          spent: false,
+          baseScale,
+        },
+      })
+      .build();
+
+    builtItems.push(item);
+    landings.push({ id: item.id, faceUrl, duration });
+  }
+
+  await OBR.scene.items.addItems(builtItems);
+
+  for (const landing of landings) {
+    setTimeout(async () => {
+      try {
+        await OBR.scene.items.updateItems([landing.id], (items) => {
+          for (const draft of items) {
+            const meta = draft.metadata?.[DIE_KEY];
+            if (!meta) continue;
+            draft.image.url = landing.faceUrl;
+            draft.image.mime = "image/webp";
+            meta.phase = "landed";
+          }
+        });
+      } catch {
+        // Die may have been deleted before landing; ignore safely.
+      }
+    }, landing.duration);
+  }
+}
+
+async function rerollItems(items) {
+  const dieItems = items.filter((item) => item.metadata?.[DIE_KEY]);
+  if (dieItems.length === 0) return;
+
+  const updates = new Map();
+  for (const item of dieItems) {
+    const meta = item.metadata[DIE_KEY];
+    const spec = dieById(meta.die);
+    const color = colorById(meta.color);
+    if (!spec || !color) continue;
+
+    const face = randomFace(spec.sides);
+    const faceUrl = absoluteUrl(facePath(spec.id, face, color.id));
+    preloadImage(faceUrl);
+
+    updates.set(item.id, {
+      spec,
+      color,
+      face,
+      rollUrl: absoluteUrl(rollPath(spec.id, color.id)),
+      faceUrl,
+      spin: spinDegrees(),
+      duration: rollDuration(),
+    });
+  }
+
+  if (updates.size === 0) return;
+
+  await OBR.scene.items.updateItems([...updates.keys()], (drafts) => {
+    for (const draft of drafts) {
+      const next = updates.get(draft.id);
+      const meta = draft.metadata?.[DIE_KEY];
+      if (!next || !meta) continue;
+      const base = meta.baseScale ?? 1;
+      draft.image.url = next.rollUrl;
+      draft.image.mime = "video/webm";
+      draft.rotation = next.spin;
+      draft.scale = { x: base, y: base };
+      draft.text.plainText = "";
+      draft.name = `${next.spec.id} ${next.face}`;
+      draft.description = `${next.color.label} ${next.spec.id} showing ${next.face}`;
+      meta.face = next.face;
+      meta.phase = "rolling";
+      meta.spent = false;
+    }
+  });
+
+  for (const [id, next] of updates) {
+    setTimeout(async () => {
+      try {
+        await OBR.scene.items.updateItems([id], (drafts) => {
+          for (const draft of drafts) {
+            const meta = draft.metadata?.[DIE_KEY];
+            if (!meta) continue;
+            draft.image.url = next.faceUrl;
+            draft.image.mime = "image/webp";
+            meta.phase = "landed";
+          }
+        });
+      } catch {
+        // Die may have been deleted before landing.
+      }
+    }, next.duration);
+  }
+}
+
+async function toggleSpentItems(items) {
+  const ids = items.filter((item) => item.metadata?.[DIE_KEY]).map((item) => item.id);
+  if (ids.length === 0) return;
+
+  await OBR.scene.items.updateItems(ids, (drafts) => {
+    for (const draft of drafts) {
+      const meta = draft.metadata?.[DIE_KEY];
+      if (!meta) continue;
+      const nextSpent = !meta.spent;
+      const base = meta.baseScale ?? draft.scale?.x ?? 1;
+      meta.baseScale = base;
+      meta.spent = nextSpent;
+      const nextScale = nextSpent ? base * SPENT_SCALE_FACTOR : base;
+      draft.scale = { x: nextScale, y: nextScale };
+      draft.text.plainText = nextSpent ? "SPENT" : "";
     }
   });
 }
 
-async function rollFromRequest(player) {
-  const request = player.metadata[ROLL_KEY];
-  if (!request?.id || handledRolls.has(request.id)) return;
-  handledRolls.add(request.id);
-  const tokenId = player.metadata[TOKEN_KEY];
-  const dieId = request.die;
-  const colorId = request.color;
-  await OBR.player.setMetadata({ [ROLL_KEY]: null });
-  try {
-    await rollDie(tokenId, dieId, colorId);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Roll failed.";
-    OBR.notification.show(message);
-  }
+async function nudgeDieFace(items, delta) {
+  const target = items.find((item) => item.metadata?.[DIE_KEY]);
+  if (!target) return;
+  const meta = target.metadata[DIE_KEY];
+  const spec = dieById(meta.die);
+  const color = colorById(meta.color);
+  if (!spec || !color) return;
+
+  const nextFace = stepFace(Number(meta.face) || 1, spec.sides, delta);
+  if (nextFace === meta.face) return;
+
+  const faceUrl = absoluteUrl(facePath(spec.id, nextFace, color.id));
+  preloadImage(faceUrl);
+
+  await OBR.scene.items.updateItems([target.id], (drafts) => {
+    for (const draft of drafts) {
+      const draftMeta = draft.metadata?.[DIE_KEY];
+      if (!draftMeta) continue;
+      draftMeta.face = nextFace;
+      draftMeta.phase = "landed";
+      draft.image.url = faceUrl;
+      draft.image.mime = "image/webp";
+      draft.name = `${spec.id} ${nextFace}`;
+      draft.description = `${color.label} ${spec.id} showing ${nextFace}`;
+    }
+  });
 }
 
-async function detachIfTokenMissing() {
-  const metadata = await OBR.player.getMetadata();
-  const tokenId = metadata[TOKEN_KEY];
-  if (!tokenId || clearingTokenId === tokenId) return;
-  if (!(await OBR.scene.isReady())) return;
-
-  const items = await OBR.scene.items.getItems([tokenId]);
-  const token = items[0];
-  if (token && token.layer === "CHARACTER") return;
-
-  clearingTokenId = tokenId;
-  const latest = await OBR.player.getMetadata();
-  if (latest[TOKEN_KEY] !== tokenId) return;
-  await OBR.player.setMetadata({ [TOKEN_KEY]: null });
-  OBR.notification.show("Attached token was removed.");
-}
-
-async function clearColorFromRequest(player) {
-  const colorId = player.metadata[CLEAR_COLOR_KEY];
-  if (!colorId) return;
-  await OBR.player.setMetadata({ [CLEAR_COLOR_KEY]: null });
-
-  // Reset spawn ring: next die after clearing starts at first ring, first slot.
-  lastTokenId = player.metadata[TOKEN_KEY] ?? null;
-  rollCount = 0;
+async function clearDice(payload) {
+  const tokenId = cachedTokenId;
+  if (!tokenId) return;
 
   try {
     if (!(await OBR.scene.isReady())) return;
@@ -201,48 +324,218 @@ async function clearColorFromRequest(player) {
       OBR.notification.show("This room does not allow deleting props.");
       return;
     }
-    const tokenId = player.metadata[TOKEN_KEY];
+
     const allItems = await OBR.scene.items.getItems();
+    const clearAll = Boolean(payload?.all);
+    const colorId = payload?.color;
+
     const idsToDelete = allItems
       .filter((item) => item.layer === "PROP")
       .filter((item) => {
         const die = item.metadata?.[DIE_KEY];
-        return die?.color === colorId && die?.ownerTokenId === tokenId;
+        if (!die || die.ownerTokenId !== tokenId) return false;
+        if (currentPlayerId && item.createdUserId && item.createdUserId !== currentPlayerId) {
+          return false;
+        }
+        return clearAll || die.color === colorId;
       })
       .map((item) => item.id);
+
     if (idsToDelete.length === 0) {
-      OBR.notification.show("No dice of that color on this token.");
+      OBR.notification.show(
+        clearAll ? "No dice on this token." : "No dice of that color on this token.",
+      );
       return;
     }
+
     await OBR.scene.items.deleteItems(idsToDelete);
-    OBR.notification.show(`Removed ${idsToDelete.length} die${idsToDelete.length === 1 ? "" : "s"}.`);
+    const count = idsToDelete.length;
+    OBR.notification.show(`Removed ${count} ${count === 1 ? "die" : "dice"}.`);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Clear failed.";
     OBR.notification.show(message);
   }
 }
 
-OBR.onReady(() => {
-  OBR.player.onChange((player) => {
-    attachFromSelection(player);
-    rollFromRequest(player);
-    clearColorFromRequest(player);
+async function detachIfTokenMissing(items) {
+  const tokenId = cachedTokenId;
+  if (!tokenId || clearingTokenId === tokenId) return;
+
+  const exists = items.some((item) => item.id === tokenId && item.layer === "CHARACTER");
+  if (exists) return;
+
+  clearingTokenId = tokenId;
+  const latest = await OBR.player.getMetadata();
+  if (latest?.[TOKEN_KEY] !== tokenId) {
+    clearingTokenId = null;
+    return;
+  }
+  cachedTokenId = null;
+  await OBR.player.setMetadata({ [TOKEN_KEY]: null });
+  OBR.notification.show("Attached token was removed.");
+}
+
+function registerContextMenus() {
+  const dieFilter = [{ key: ["metadata", DIE_KEY], value: undefined, operator: "!=" }];
+
+  OBR.contextMenu.create({
+    id: `${EXTENSION_ID}/attach-token`,
+    icons: [
+      {
+        icon: absoluteUrl("/icon.svg"),
+        label: "Attach Mythic Dice",
+        filter: {
+          min: 1,
+          max: 1,
+          every: [{ key: "layer", value: "CHARACTER" }],
+        },
+      },
+    ],
+    onClick(context) {
+      const token = context.items[0];
+      if (token) attachToken(token);
+    },
   });
 
-  let watchingScene = false;
-  const watchScene = () => {
-    if (watchingScene) return;
-    watchingScene = true;
-    OBR.scene.items.onChange(() => {
-      detachIfTokenMissing();
+  OBR.contextMenu.create({
+    id: `${EXTENSION_ID}/reroll-die`,
+    icons: [
+      {
+        icon: absoluteUrl("/icons/reroll.svg"),
+        label: "Reroll",
+        filter: {
+          min: 1,
+          every: dieFilter,
+        },
+      },
+    ],
+    onClick(context) {
+      rerollItems(context.items);
+    },
+  });
+
+  OBR.contextMenu.create({
+    id: `${EXTENSION_ID}/toggle-spent`,
+    icons: [
+      {
+        icon: absoluteUrl("/icons/spent.svg"),
+        label: "Mark Spent",
+        filter: {
+          min: 1,
+          every: [
+            ...dieFilter,
+            { key: ["metadata", DIE_KEY, "spent"], value: true, operator: "!=" },
+          ],
+        },
+      },
+      {
+        icon: absoluteUrl("/icons/spent.svg"),
+        label: "Mark Active",
+        filter: {
+          min: 1,
+          every: [
+            ...dieFilter,
+            { key: ["metadata", DIE_KEY, "spent"], value: true, operator: "==" },
+          ],
+        },
+      },
+    ],
+    onClick(context) {
+      toggleSpentItems(context.items);
+    },
+  });
+
+  OBR.contextMenu.create({
+    id: `${EXTENSION_ID}/step-up`,
+    icons: [
+      {
+        icon: absoluteUrl("/icons/step-up.svg"),
+        label: "Face +1",
+        filter: {
+          min: 1,
+          max: 1,
+          every: [
+            ...dieFilter,
+            { key: ["metadata", DIE_KEY, "phase"], value: "landed", operator: "==" },
+          ],
+        },
+      },
+    ],
+    onClick(context) {
+      nudgeDieFace(context.items, 1);
+    },
+  });
+
+  OBR.contextMenu.create({
+    id: `${EXTENSION_ID}/step-down`,
+    icons: [
+      {
+        icon: absoluteUrl("/icons/step-down.svg"),
+        label: "Face -1",
+        filter: {
+          min: 1,
+          max: 1,
+          every: [
+            ...dieFilter,
+            { key: ["metadata", DIE_KEY, "phase"], value: "landed", operator: "==" },
+          ],
+        },
+      },
+    ],
+    onClick(context) {
+      nudgeDieFace(context.items, -1);
+    },
+  });
+}
+
+OBR.onReady(async () => {
+  const [playerId, metadata] = await Promise.all([
+    OBR.player.getId(),
+    OBR.player.getMetadata(),
+  ]);
+  currentPlayerId = playerId;
+  syncCachedPlayer(metadata);
+
+  registerContextMenus();
+
+  OBR.player.onChange((player) => {
+    syncCachedPlayer(player.metadata);
+    attachFromSelection(player);
+  });
+
+  OBR.broadcast.onMessage(ROLL_CHANNEL, async (event) => {
+    try {
+      const dice = event.data?.dice;
+      await rollDicePool(dice);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Roll failed.";
+      OBR.notification.show(message);
+    }
+  });
+
+  OBR.broadcast.onMessage(CLEAR_CHANNEL, (event) => {
+    clearDice(event.data);
+  });
+
+  let unsubscribeScene = null;
+  const watchScene = async () => {
+    if (unsubscribeScene) return;
+    unsubscribeScene = OBR.scene.items.onChange((items) => {
+      detachIfTokenMissing(items);
     });
-    detachIfTokenMissing();
+    const initialItems = await OBR.scene.items.getItems();
+    detachIfTokenMissing(initialItems);
   };
 
-  OBR.scene.isReady().then((ready) => {
-    if (ready) watchScene();
-  });
+  if (await OBR.scene.isReady()) {
+    watchScene();
+  }
   OBR.scene.onReadyChange((ready) => {
-    if (ready) watchScene();
+    if (ready) {
+      watchScene();
+    } else if (unsubscribeScene) {
+      unsubscribeScene();
+      unsubscribeScene = null;
+    }
   });
 });

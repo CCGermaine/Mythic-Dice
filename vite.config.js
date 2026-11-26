@@ -59,9 +59,7 @@ export default defineConfig(({ command }) => ({
       "Cross-Origin-Resource-Policy": "cross-origin",
     },
     fs: {
-      allow: [
-        "/home/manny/Work/mythic-dice",
-      ],
+      allow: [root],
     },
     port: 5173,
     strictPort: true,
