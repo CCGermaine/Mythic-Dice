@@ -66,9 +66,9 @@ const colorButtonsHtml = COLORS.map(
       class="swatch"
       data-color="${color.id}"
       style="--swatch: ${color.swatch}"
-      aria-label="${color.label}"
+      aria-label="${color.pigment} (${color.label})"
       aria-pressed="false"
-      title="${color.label} (${index + 1})"
+      title="${color.pigment} · ${color.label} (${index + 1})"
     ></button>
   `,
 ).join("");
@@ -79,10 +79,11 @@ const dieButtonsHtml = POPOVER_ORDER.map(
       type="button"
       class="die"
       data-die="${die}"
-      title="Click to roll ${die} · Right-click to queue"
+      title="Click to roll ${die} · Right-click or Shift+click to queue"
       disabled
     >
       <img alt="${die}" width="512" height="512" />
+      <span class="die-label" aria-hidden="true">${die}</span>
       <span class="pool-badge" hidden></span>
     </button>
   `,
@@ -91,7 +92,7 @@ const dieButtonsHtml = POPOVER_ORDER.map(
 app.innerHTML = `
   <main>
     <header class="topbar">
-      <h1>Mythic Dice</h1>
+      <h1><span class="title-fleuron" aria-hidden="true">◆</span>Mythic Dice</h1>
       <div class="topbar-controls">
         <div class="scale-group" role="group" aria-label="Die size">${scaleButtonsHtml}</div>
         <button id="sound-toggle" type="button" class="icon-btn" aria-label="Toggle roll sound" title="Toggle roll sound"></button>
@@ -105,7 +106,10 @@ app.innerHTML = `
       <span id="token-label">No token attached</span>
     </button>
 
-    <div class="color-bar" role="group" aria-label="Die color">${colorButtonsHtml}</div>
+    <div class="pigment-row">
+      <div class="color-bar" role="group" aria-label="Die color">${colorButtonsHtml}</div>
+      <span id="pigment-name" class="pigment-nameplate"></span>
+    </div>
 
     <div class="dice">${dieButtonsHtml}</div>
 
@@ -129,6 +133,7 @@ const tokenLabel = document.querySelector("#token-label");
 const soundToggle = document.querySelector("#sound-toggle");
 const scaleButtons = [...document.querySelectorAll(".scale-btn")];
 const swatches = [...document.querySelectorAll(".swatch")];
+const pigmentNameEl = document.querySelector("#pigment-name");
 const dieButtons = [...document.querySelectorAll(".die")];
 const poolBar = document.querySelector("#pool-bar");
 const rollPoolButton = document.querySelector("#roll-pool");
@@ -243,6 +248,10 @@ function paintTableSummary() {
 }
 
 function paintDice() {
+  const activeColor = colorById(selectedColor) ?? COLORS[0];
+  document.documentElement.style.setProperty("--pigment-glow", activeColor.glow);
+  pigmentNameEl.textContent = `${activeColor.pigment} · ${activeColor.label}`;
+
   for (const swatch of swatches) {
     swatch.setAttribute(
       "aria-pressed",
@@ -283,18 +292,7 @@ function preloadOtherColorPreviews() {
 
 function applyTheme(theme) {
   const root = document.documentElement;
-  root.dataset.mode = theme.mode;
-  root.style.setProperty("--bg", theme.background.paper);
-  root.style.setProperty("--surface", theme.background.default);
-  root.style.setProperty("--text", theme.text.primary);
-  root.style.setProperty("--muted", theme.text.secondary);
-  root.style.setProperty("--disabled", theme.text.disabled);
-  root.style.setProperty("--accent", theme.primary.main);
-  root.style.setProperty("--accent-contrast", theme.primary.contrastText);
-  root.style.setProperty(
-    "--line",
-    theme.mode === "DARK" ? "rgba(255, 255, 255, 0.16)" : "rgba(0, 0, 0, 0.16)",
-  );
+  root.dataset.mode = theme?.mode === "DARK" ? "DARK" : "LIGHT";
 }
 
 let renderGeneration = 0;
@@ -493,6 +491,7 @@ window.addEventListener("keydown", async (event) => {
 });
 
 paintSoundButton();
+paintDice();
 
 OBR.onReady(async () => {
   statusEl.hidden = true;
