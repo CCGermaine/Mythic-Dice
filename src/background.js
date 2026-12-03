@@ -63,7 +63,7 @@ function applyDieText(draft, mode) {
   }
 
   draft.text.type = "PLAIN";
-  draft.text.plainText = mode === "bolster" ? "BOLSTER +1" : "SPENT";
+  draft.text.plainText = mode === "bolster" ? "BOLSTER +1" : "GAMBIT";
   draft.text.style = {
     ...draft.text.style,
     fontSize: 26,
@@ -632,7 +632,7 @@ function registerContextMenus() {
     icons: [
       {
         icon: absoluteUrl("/icons/spent.svg"),
-        label: "Mark Spent",
+        label: "Mark Gambit",
         filter: {
           min: 1,
           every: [

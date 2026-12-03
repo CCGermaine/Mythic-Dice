@@ -28,7 +28,7 @@ Dice land on the scene and stay there. Drag them with Owlbear's move tool.
 
 The **Live Table Strip** tracks your Knight's active dice in real time—crowning your single highest die (`⚔ DMG`), tallying Gambits (`◆ 4+`) and Strong Gambits (`✦ 8+`), and masking still-tumbling dice (`…`) until they land.
 
-- **From the Popover:** Click any landed die pill to **Spend / Restore**, **Bolster +1** (requires a `4+` Gambit die), or **↻ Reroll** in sync with the map.
-- **From the Map:** Right-click any Mythic Die on the scene to **Reroll**, **Mark Spent / Mark Active**, or step **Face +1 / Face -1** for countdown or hazard dice.
+- **From the Popover:** Click any landed die pill to **Gambit / Restore**, **Bolster +1** (requires a `4+` die), or **↻ Reroll** in sync with the map.
+- **From the Map:** Right-click any Mythic Die on the scene to **Reroll**, **Mark Gambit / Mark Active**, or step **Face +1 / Face -1** for countdown or hazard dice. A gambited die is labeled `GAMBIT` on the token.
 
 **Clear \<color\>** removes your dice of the selected color from the attached token; **All** removes all of your dice from that token. Dice rolled by other players and dice from other tokens stay. If the room does not allow deleting props, the dice stay and Owlbear tells you.
