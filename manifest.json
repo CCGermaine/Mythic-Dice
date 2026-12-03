@@ -1,14 +1,14 @@
 {
   "name": "Mythic Dice",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "manifest_version": 1,
   "description": "Mythic Bastionland dice that stay on the table.",
   "action": {
     "title": "Mythic Dice",
     "icon": "https://ccgermaine.github.io/Mythic-Dice/icon.svg",
     "popover": "https://ccgermaine.github.io/Mythic-Dice/",
-    "height": 500,
-    "width": 280
+    "height": 694,
+    "width": 367
   },
   "background_url": "https://ccgermaine.github.io/Mythic-Dice/background.html",
   "permissions": [
