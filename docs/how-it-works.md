@@ -1,6 +1,6 @@
 # How it works
 
-The popover is fixed at `280 × 500` CSS pixels and adapts automatically to Owlbear Rodeo's Light (*Aged Vellum & Rubric Brass*) and Dark (*Wyrd Forest Obsidian & Burnished Gold*) modes via `html[data-mode]`. From top to bottom it contains:
+The popover is fixed at `336 × 600` CSS pixels and adapts automatically to Owlbear Rodeo's Light (*Aged Vellum & Rubric Brass*) and Dark (*Wyrd Forest Obsidian & Burnished Gold*) modes via `html[data-mode]`. From top to bottom it contains:
 
 1. **Topbar:** Title, die-size toggle (**S / M / L**), and roll-sound mute button.
 2. **Knight Banner:** Circular portrait medallion (using the attached `CHARACTER` token's image with an SVG heater-shield fallback), 1-click Smart Attach when unattached/off-scene with a single Character token selected, safe pick-mode switching, and a **Locate** button (`OBR.player.select` + padded `OBR.viewport.animateToBounds`).

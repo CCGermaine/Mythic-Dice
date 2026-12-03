@@ -7,8 +7,8 @@
     "title": "Mythic Dice",
     "icon": "/icon.svg",
     "popover": "/",
-    "height": 500,
-    "width": 280
+    "height": 600,
+    "width": 336
   },
   "background_url": "/background.html",
   "permissions": [
