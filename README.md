@@ -12,17 +12,23 @@ https://ccgermaine.github.io/Mythic-Dice/manifest.json
 
 Dice land on the scene and stay there. Drag them with Owlbear's move tool.
 
-## Roll
+## Attach Your Knight
 
-1. Click **Attach to Token** and click a character token (or right-click any character token on the map and choose **Attach Mythic Dice**).
-2. Pick a color (`1–5`): white, red, blue, green, or black, and optional die size (**S / M / L**).
-3. **Left-click** a die to roll immediately, or **right-click** dice to queue a pool and click **Roll Pool**.
+- **1-Click Smart Attach:** Select your Character token on the map, open Mythic Dice, and click the highlighted Knight Banner to bind immediately.
+- **Pick or Switch:** Click the Knight Banner anytime to pick a new Character token (or right-click any Character token on the map and choose **Attach Mythic Dice**).
+- **Locate:** Click the compass reticle beside your Knight's portrait to select your token and smoothly frame your Knight and surrounding dice.
+
+## Roll & Keep Arms
+
+1. Pick a pigment (`1–5`): Ivory (white), Crimson (red), Seer's Teal (blue), Viridian (green), or Onyx (black), plus optional die size (**S / M / L**).
+2. **Left-click** a die in the ascending `3×2` tray (`d4–d20`) to roll immediately, or **right-click** / **Shift+click** dice to build a color-coded pool (`Backspace` removes the last die; click any chip to remove it).
+3. Click **Keep** to pin your loadout (**Keep Arms**) so your Weapon + Shield (+ Steed) pool stays ready turn after turn, or use **↻ Again** when idle to repeat your last roll.
 
 ## On the Table
 
-Right-click any Mythic Die on the map to:
-- **Reroll** it in place.
-- **Mark Spent / Mark Active** (dims/labels spent Gambit dice and excludes them from the active readout).
-- **Face +1 / Face -1** for countdown or hazard dice.
+The **Live Table Strip** tracks your Knight's active dice in real time—crowning your single highest die (`⚔ DMG`), tallying Gambits (`◆ 4+`) and Strong Gambits (`✦ 8+`), and masking still-tumbling dice (`…`) until they land.
+
+- **From the Popover:** Click any landed die pill to **Spend / Restore**, **Bolster +1** (requires a `4+` Gambit die), or **↻ Reroll** in sync with the map.
+- **From the Map:** Right-click any Mythic Die on the scene to **Reroll**, **Mark Spent / Mark Active**, or step **Face +1 / Face -1** for countdown or hazard dice.
 
 **Clear \<color\>** removes your dice of the selected color from the attached token; **All** removes all of your dice from that token. Dice rolled by other players and dice from other tokens stay. If the room does not allow deleting props, the dice stay and Owlbear tells you.

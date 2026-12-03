@@ -22,11 +22,13 @@ import {
   previewPath,
   sanitizePoolEntries,
   scaleById,
+  sortTableDice,
   summarizePool,
 } from "./dice.js";
 import {
   CLEAR_CHANNEL,
   COLOR_KEY,
+  DIE_ACTION_CHANNEL,
   DIE_KEY,
   PENDING_KEY,
   PINNED_POOL_KEY,
@@ -76,6 +78,25 @@ const PIN_ICON = `
   <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M12 17v5" />
     <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h.5a1 1 0 0 0 0-2h-9a1 1 0 0 0 0 2H8a1 1 0 0 1 1 1z" />
+  </svg>
+`;
+
+const SWORDS_ICON = `
+  <svg class="dmg-sword" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M14.5 17.5L3 6V3h3l11.5 11.5" />
+    <path d="M13 19l6-6" />
+    <path d="M16 16l4 4" />
+    <path d="M19 21l2-2" />
+    <path d="M9.5 17.5L21 6V3h-3L6.5 14.5" />
+    <path d="M11 19l-6-6" />
+    <path d="M8 16l-4 4" />
+    <path d="M5 21l-2-2" />
+  </svg>
+`;
+
+const CROWN_ICON = `
+  <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+    <path d="M3 18h18v2H3v-2zm0-2L5 7l4.5 4L12 5l2.5 6L19 7l2 9H3z" />
   </svg>
 `;
 
@@ -180,12 +201,32 @@ app.innerHTML = `
       </div>
     </div>
 
-    <p id="readout" class="readout" aria-live="polite">Right-click dice to queue a pool</p>
+    <section class="table-strip" aria-labelledby="table-heading">
+      <div class="table-header">
+        <h2 id="table-heading" class="table-title">On the Table</h2>
+        <div id="table-gambits" class="table-gambits" hidden>
+          <span id="gambit-4" class="gambit-tag"></span>
+          <span id="gambit-8" class="gambit-tag" hidden></span>
+        </div>
+      </div>
+      <p id="table-empty" class="table-empty">Attach a token to roll</p>
+      <ul id="table-dice" class="table-dice" role="list" aria-label="Dice on the table" hidden></ul>
+      <div id="table-actions" class="table-actions" hidden>
+        <span id="table-action-hint" class="table-action-hint">Select a landed die to Spend, Bolster, or Reroll</span>
+        <div id="table-action-btns" class="table-action-btns" hidden>
+          <button id="act-spend" type="button" class="table-act-btn">Spend</button>
+          <button id="act-bolster" type="button" class="table-act-btn">Bolster +1</button>
+          <button id="act-reroll" type="button" class="table-act-btn">↻ Reroll</button>
+        </div>
+      </div>
+    </section>
 
     <div class="clear-row">
       <button id="clear-color" type="button" class="clear-btn" disabled>Clear white</button>
       <button id="clear-all" type="button" class="clear-all-btn" title="Clear all your dice on this token" disabled>All</button>
     </div>
+
+    <p id="sr-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></p>
   </main>
 `;
 
@@ -208,9 +249,21 @@ const pinPoolButton = document.querySelector("#pin-pool");
 const pinPoolLabel = document.querySelector("#pin-pool-label");
 const rollPoolButton = document.querySelector("#roll-pool");
 const clearPoolButton = document.querySelector("#clear-pool");
-const readoutEl = document.querySelector("#readout");
+const tableHeading = document.querySelector("#table-heading");
+const tableGambitsEl = document.querySelector("#table-gambits");
+const gambit4El = document.querySelector("#gambit-4");
+const gambit8El = document.querySelector("#gambit-8");
+const tableEmptyEl = document.querySelector("#table-empty");
+const tableDiceEl = document.querySelector("#table-dice");
+const tableActionsEl = document.querySelector("#table-actions");
+const tableActionHint = document.querySelector("#table-action-hint");
+const tableActionBtns = document.querySelector("#table-action-btns");
+const actSpendButton = document.querySelector("#act-spend");
+const actBolsterButton = document.querySelector("#act-bolster");
+const actRerollButton = document.querySelector("#act-reroll");
 const clearColorButton = document.querySelector("#clear-color");
 const clearAllButton = document.querySelector("#clear-all");
+const srAnnouncer = document.querySelector("#sr-announcer");
 
 let selectedColor = DEFAULT_COLOR;
 let selectedScale = DEFAULT_SCALE;
@@ -229,6 +282,22 @@ let queuedPool = [];
 let lastRolledPool = [];
 let isPoolPinned = false;
 let lastSyncedPinnedJson = null;
+
+let selectedTableDieId = null;
+let prevRollingCount = 0;
+
+function announce(message) {
+  if (!message) return;
+  srAnnouncer.textContent = "";
+  const commit = () => {
+    srAnnouncer.textContent = message;
+  };
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(commit);
+  } else {
+    setTimeout(commit, 0);
+  }
+}
 
 tokenAvatar.addEventListener("error", () => {
   tokenAvatar.hidden = true;
@@ -418,29 +487,42 @@ function paintPool() {
     : `Roll Pool (${queuedPool.length})`;
 }
 
+function tableDieAriaLabel(die, colorLabel) {
+  if (die.phase !== "landed") {
+    return `${colorLabel} ${die.die} rolling`;
+  }
+  const tags = [];
+  if (die.isHighest) tags.push("Highest Damage");
+  if (die.gambitTier === "strong") tags.push("Strong Gambit");
+  else if (die.gambitTier === "standard") tags.push("Gambit");
+  if (die.bolster) tags.push("Bolster +1");
+  else if (die.spent) tags.push("Spent");
+  const suffix = tags.length > 0 ? `, ${tags.join(", ")}` : "";
+  return `${colorLabel} ${die.die} showing ${die.displayFace}${suffix}`;
+}
+
 function paintTableSummary() {
   if (!canRoll || !attachedTokenId) {
+    selectedTableDieId = null;
+    prevRollingCount = 0;
     clearColorButton.disabled = true;
     clearAllButton.disabled = true;
     clearColorButton.textContent = `Clear ${selectedColor}`;
-    readoutEl.textContent = "Attach a token to roll";
+    clearAllButton.textContent = "All";
+
+    tableHeading.classList.remove("has-dmg");
+    tableHeading.textContent = "On the Table";
+    tableGambitsEl.hidden = true;
+    tableEmptyEl.textContent = "Attach a token to roll";
+    tableEmptyEl.hidden = false;
+    tableDiceEl.hidden = true;
+    tableDiceEl.innerHTML = "";
+    tableActionsEl.hidden = true;
     return;
   }
 
-  const myTokenDice = latestSceneItems
-    .filter((item) => item.layer === "PROP")
-    .filter((item) => {
-      const die = item.metadata?.[DIE_KEY];
-      if (!die || die.ownerTokenId !== attachedTokenId) return false;
-      if (currentPlayerId && item.createdUserId && item.createdUserId !== currentPlayerId) {
-        return false;
-      }
-      return true;
-    })
-    .map((item) => item.metadata[DIE_KEY]);
-
-  const colorDice = myTokenDice.filter((die) => die.color === selectedColor);
-  const colorCount = colorDice.length;
+  const myTokenDice = collectTokenDice(latestSceneItems, attachedTokenId, currentPlayerId);
+  const colorCount = myTokenDice.filter((die) => die.color === selectedColor).length;
   const allCount = myTokenDice.length;
 
   clearColorButton.disabled = colorCount === 0;
@@ -450,24 +532,108 @@ function paintTableSummary() {
   clearAllButton.textContent = allCount > 0 ? `All (${allCount})` : "All";
 
   if (allCount === 0) {
-    readoutEl.textContent = "Right-click dice to queue a pool";
+    selectedTableDieId = null;
+    prevRollingCount = 0;
+    tableHeading.classList.remove("has-dmg");
+    tableHeading.textContent = "On the Table";
+    tableGambitsEl.hidden = true;
+    tableEmptyEl.textContent = "Roll dice onto the map";
+    tableEmptyEl.hidden = false;
+    tableDiceEl.hidden = true;
+    tableDiceEl.innerHTML = "";
+    tableActionsEl.hidden = true;
     return;
   }
 
   const summary = summarizePool(myTokenDice);
-  if (summary.activeCount === 0) {
-    readoutEl.textContent =
-      summary.spentCount > 0
-        ? `${summary.spentCount} spent on table`
-        : "Rolling…";
+
+  if (prevRollingCount > 0 && summary.rollingCount === 0 && summary.activeCount > 0) {
+    const gambitWord = summary.gambits === 1 ? "Gambit" : "Gambits";
+    announce(`Landed: Damage ${summary.totalDamage}, ${summary.gambits} ${gambitWord}.`);
+  }
+  prevRollingCount = summary.rollingCount;
+
+  if (summary.totalDamage > 0) {
+    tableHeading.classList.add("has-dmg");
+    if (summary.bolsterCount > 0) {
+      tableHeading.innerHTML = `${SWORDS_ICON}DMG <strong class="dmg-val">${summary.totalDamage}</strong> <span class="dmg-breakdown">(${summary.highest}+${summary.bolsterCount})</span>`;
+    } else {
+      tableHeading.innerHTML = `${SWORDS_ICON}DMG <strong class="dmg-val">${summary.highest}</strong>`;
+    }
+  } else if (summary.rollingCount > 0) {
+    tableHeading.classList.remove("has-dmg");
+    tableHeading.textContent = `Rolling ${summary.rollingCount}…`;
+  } else if (summary.spentCount > 0) {
+    tableHeading.classList.remove("has-dmg");
+    tableHeading.textContent = `All spent (${summary.spentCount})`;
+  } else {
+    tableHeading.classList.remove("has-dmg");
+    tableHeading.textContent = "On the Table";
+  }
+
+  tableGambitsEl.hidden = false;
+  gambit4El.textContent = `◆ 4+: ${summary.gambits}`;
+  gambit4El.classList.toggle("is-active", summary.gambits > 0);
+  gambit8El.hidden = summary.strongGambits === 0;
+  gambit8El.textContent = `✦ 8+: ${summary.strongGambits}`;
+  gambit8El.classList.toggle("is-strong", summary.strongGambits > 0);
+
+  const sorted = sortTableDice(myTokenDice);
+  const selectedDie =
+    sorted.find((die) => die.itemId === selectedTableDieId && die.phase === "landed") ?? null;
+  if (!selectedDie) {
+    selectedTableDieId = null;
+  }
+
+  tableEmptyEl.hidden = true;
+  tableDiceEl.hidden = false;
+  tableDiceEl.innerHTML = sorted
+    .map((die) => {
+      const color = colorById(die.color) ?? COLORS[0];
+      const isRolling = die.phase !== "landed";
+      const isSelected = selectedDie?.itemId === die.itemId;
+      const classes = ["table-die-pill"];
+      if (isRolling) classes.push("is-rolling");
+      if (die.isHighest) classes.push("is-highest");
+      if (die.gambitTier === "strong") classes.push("is-strong-gambit");
+      else if (die.gambitTier === "standard") classes.push("is-gambit");
+      if (die.bolster) classes.push("is-bolster");
+      else if (die.spent) classes.push("is-spent");
+
+      let emblem = "";
+      if (die.isHighest) {
+        emblem = `<span class="pill-emblem is-crown" aria-hidden="true">${CROWN_ICON}</span>`;
+      } else if (die.gambitTier === "strong") {
+        emblem = `<span class="pill-emblem is-strong" aria-hidden="true">✦</span>`;
+      } else if (die.gambitTier === "standard") {
+        emblem = `<span class="pill-emblem is-gambit" aria-hidden="true">◆</span>`;
+      } else if (die.bolster) {
+        emblem = `<span class="pill-emblem is-bolster" aria-hidden="true">+1</span>`;
+      }
+
+      return `<li><button type="button" class="${classes.join(" ")}" data-item-id="${die.itemId}" aria-pressed="${isSelected ? "true" : "false"}" aria-label="${tableDieAriaLabel(die, color.label)}"${isRolling ? " disabled" : ""}><span class="pill-dot" style="--swatch: ${color.swatch}" aria-hidden="true"></span><span class="pill-type">${die.die}</span><span class="pill-face">${die.displayFace}</span>${emblem}</button></li>`;
+    })
+    .join("");
+
+  tableActionsEl.hidden = false;
+  if (!selectedDie) {
+    tableActionHint.hidden = false;
+    tableActionBtns.hidden = true;
     return;
   }
 
-  const parts = [`High ${summary.highest}`];
-  if (summary.gambits > 0) parts.push(`4+: ${summary.gambits}`);
-  if (summary.strongGambits > 0) parts.push(`8+: ${summary.strongGambits}`);
-  if (summary.spentCount > 0) parts.push(`${summary.spentCount} spent`);
-  readoutEl.textContent = parts.join(" · ");
+  tableActionHint.hidden = true;
+  tableActionBtns.hidden = false;
+  actSpendButton.textContent = selectedDie.spent ? "Restore" : "Spend";
+
+  const canBolster = selectedDie.bolster || selectedDie.face >= 4;
+  actBolsterButton.textContent = selectedDie.bolster ? "Unbolster" : "Bolster +1";
+  actBolsterButton.disabled = !canBolster;
+  actBolsterButton.title = canBolster
+    ? selectedDie.bolster
+      ? "Restore bolstered die"
+      : "Spend 4+ die for +1 Damage"
+    : "4+ needed";
 }
 
 function paintDice() {
@@ -717,6 +883,46 @@ locateTokenButton.addEventListener("click", async () => {
   await OBR.viewport.animateToBounds(padBounds(rawBounds, gridDpi * 6));
 });
 
+async function sendDieAction(action, itemId) {
+  if (!itemId || !OBR.isAvailable) return;
+  await OBR.broadcast.sendMessage(
+    DIE_ACTION_CHANNEL,
+    { action, itemId },
+    { destination: "LOCAL" },
+  );
+}
+
+tableDiceEl.addEventListener("click", (event) => {
+  const pill = event.target.closest(".table-die-pill");
+  if (!pill || pill.disabled) return;
+  const id = pill.dataset.itemId;
+  selectedTableDieId = selectedTableDieId === id ? null : id;
+  paintTableSummary();
+});
+
+actSpendButton.addEventListener("click", async () => {
+  if (!selectedTableDieId) return;
+  const restoring = actSpendButton.textContent === "Restore";
+  await sendDieAction("spend", selectedTableDieId);
+  announce(restoring ? "Die restored to active." : "Die marked spent.");
+});
+
+actBolsterButton.addEventListener("click", async () => {
+  if (!selectedTableDieId || actBolsterButton.disabled) return;
+  const unbolstering = actBolsterButton.textContent === "Unbolster";
+  await sendDieAction("bolster", selectedTableDieId);
+  announce(unbolstering ? "Bolster removed." : "Bolster +1 Damage applied.");
+});
+
+actRerollButton.addEventListener("click", async () => {
+  if (!selectedTableDieId) return;
+  const targetId = selectedTableDieId;
+  selectedTableDieId = null;
+  paintTableSummary();
+  playRollSound(1);
+  await sendDieAction("reroll", targetId);
+});
+
 clearColorButton.addEventListener("click", async () => {
   if (!canRoll || !OBR.isAvailable) return;
   await OBR.broadcast.sendMessage(
@@ -768,7 +974,10 @@ window.addEventListener("keydown", async (event) => {
   }
 
   if (event.key === "Escape") {
-    if (queuedPool.length > 0 && !isPoolPinned) {
+    if (selectedTableDieId) {
+      selectedTableDieId = null;
+      paintTableSummary();
+    } else if (queuedPool.length > 0 && !isPoolPinned) {
       queuedPool = [];
       paintPool();
     } else if (attachPending && OBR.isAvailable) {
