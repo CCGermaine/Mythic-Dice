@@ -13,7 +13,10 @@ import {
   POPOVER_ORDER,
   SCALES,
   absoluteUrl,
+  collectTokenDice,
   colorById,
+  extractTokenPortraitUrl,
+  padBounds,
   previewPath,
   scaleById,
   summarizePool,
@@ -44,6 +47,24 @@ const SOUND_OFF_ICON = `
     <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
     <line x1="23" y1="9" x2="17" y2="15" />
     <line x1="17" y1="9" x2="23" y2="15" />
+  </svg>
+`;
+
+const SHIELD_ICON = `
+  <svg id="token-shield" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M12 3L4.5 6v5.5c0 4.7 3.2 8.7 7.5 10 4.3-1.3 7.5-5.3 7.5-10V6L12 3z" />
+    <path d="M12 7v9M8.5 10.5h7" />
+  </svg>
+`;
+
+const LOCATE_ICON = `
+  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="7" />
+    <circle cx="12" cy="12" r="2.2" />
+    <line x1="12" y1="2" x2="12" y2="5" />
+    <line x1="12" y1="19" x2="12" y2="22" />
+    <line x1="2" y1="12" x2="5" y2="12" />
+    <line x1="19" y1="12" x2="22" y2="12" />
   </svg>
 `;
 
@@ -99,12 +120,26 @@ app.innerHTML = `
       </div>
     </header>
 
-    <p id="status" class="status">Connecting to Owlbear…</p>
-
-    <button id="attach" type="button" class="token-btn" disabled>
-      <span class="token-dot" aria-hidden="true"></span>
-      <span id="token-label">No token attached</span>
-    </button>
+    <div class="knight-bar">
+      <button id="attach" type="button" class="knight-attach-btn" disabled>
+        <span class="knight-medallion" aria-hidden="true">
+          <img id="token-avatar" alt="" hidden />
+          ${SHIELD_ICON}
+        </span>
+        <span class="knight-copy">
+          <span id="token-label" class="knight-name">Connecting…</span>
+          <span id="token-sublabel" class="knight-sub">Owlbear Rodeo</span>
+        </span>
+      </button>
+      <button
+        id="locate-token"
+        type="button"
+        class="icon-btn knight-locate-btn"
+        aria-label="Locate attached token on map"
+        title="Locate attached token on map"
+        hidden
+      >${LOCATE_ICON}</button>
+    </div>
 
     <div class="pigment-row">
       <div class="color-bar" role="group" aria-label="Die color">${colorButtonsHtml}</div>
@@ -127,9 +162,12 @@ app.innerHTML = `
   </main>
 `;
 
-const statusEl = document.querySelector("#status");
 const attachButton = document.querySelector("#attach");
+const tokenAvatar = document.querySelector("#token-avatar");
+const tokenShield = document.querySelector("#token-shield");
 const tokenLabel = document.querySelector("#token-label");
+const tokenSublabel = document.querySelector("#token-sublabel");
+const locateTokenButton = document.querySelector("#locate-token");
 const soundToggle = document.querySelector("#sound-toggle");
 const scaleButtons = [...document.querySelectorAll(".scale-btn")];
 const swatches = [...document.querySelectorAll(".swatch")];
@@ -145,14 +183,105 @@ const clearAllButton = document.querySelector("#clear-all");
 let selectedColor = DEFAULT_COLOR;
 let selectedScale = DEFAULT_SCALE;
 let attachedTokenId = null;
+let attachedTokenFallback = null;
 let attachPending = false;
 let currentPlayerId = null;
+let currentSelection = [];
+let obrReady = false;
 let canRoll = false;
 let lastRolledDie = null;
 let latestSceneItems = [];
+let currentAvatarUrl = null;
 
 // Queued pool entries: [{ die, color }]
 let queuedPool = [];
+
+tokenAvatar.addEventListener("error", () => {
+  tokenAvatar.hidden = true;
+  tokenShield.hidden = false;
+});
+
+function setKnightPortrait(token) {
+  const url = extractTokenPortraitUrl(token);
+  if (url) {
+    if (currentAvatarUrl !== url) {
+      currentAvatarUrl = url;
+      tokenAvatar.src = url;
+    }
+    tokenAvatar.hidden = false;
+    tokenShield.hidden = true;
+  } else {
+    currentAvatarUrl = null;
+    tokenAvatar.hidden = true;
+    tokenAvatar.removeAttribute("src");
+    tokenShield.hidden = false;
+  }
+}
+
+function getSelectedCandidate() {
+  if (currentSelection.length !== 1) return null;
+  const selectedId = currentSelection[0];
+  return (
+    latestSceneItems.find(
+      (item) => item.id === selectedId && item.layer === "CHARACTER",
+    ) ?? null
+  );
+}
+
+function getAttachedToken() {
+  if (!attachedTokenId) return null;
+  const fromScene = latestSceneItems.find(
+    (item) => item.id === attachedTokenId && item.layer === "CHARACTER",
+  );
+  if (fromScene) return fromScene;
+  if (latestSceneItems.length === 0 && attachedTokenFallback?.id === attachedTokenId) {
+    return attachedTokenFallback;
+  }
+  return null;
+}
+
+function paintKnightBanner() {
+  if (!obrReady) return;
+
+  const attachedToken = getAttachedToken();
+  const candidate = getSelectedCandidate();
+  canRoll = Boolean(attachedToken);
+
+  attachButton.disabled = false;
+  attachButton.classList.remove("is-pending", "is-attached", "is-smart-ready");
+
+  if (attachPending) {
+    attachButton.classList.add("is-pending");
+    setKnightPortrait(attachedToken);
+    tokenLabel.textContent = "Click a token on map…";
+    tokenSublabel.textContent = "Tap here or Esc to cancel";
+    locateTokenButton.hidden = true;
+    return;
+  }
+
+  if (attachedToken) {
+    attachButton.classList.add("is-attached");
+    setKnightPortrait(attachedToken);
+    tokenLabel.textContent = attachedToken.name || "Unnamed Knight";
+    tokenSublabel.textContent = "Attached · Click to switch";
+    locateTokenButton.hidden = false;
+    return;
+  }
+
+  locateTokenButton.hidden = true;
+
+  if (candidate) {
+    attachButton.classList.add("is-smart-ready");
+    setKnightPortrait(candidate);
+    tokenLabel.textContent = `Attach ${candidate.name || "Token"}`;
+    tokenSublabel.textContent = "Selected on map · 1-click bind";
+    return;
+  }
+
+  setKnightPortrait(null);
+  tokenLabel.textContent = attachedTokenId ? "Knight not on scene" : "Attach to Token";
+  tokenSublabel.textContent = "Click to pick on map";
+}
 
 function paintSoundButton() {
   const on = isSoundEnabled();
@@ -301,6 +430,9 @@ async function render(player) {
   const generation = ++renderGeneration;
   attachPending = Boolean(player.metadata?.[PENDING_KEY]);
   attachedTokenId = player.metadata?.[TOKEN_KEY] ?? null;
+  if (Array.isArray(player.selection)) {
+    currentSelection = player.selection;
+  }
 
   const savedColor = player.metadata?.[COLOR_KEY];
   if (colorById(savedColor)) {
@@ -312,40 +444,24 @@ async function render(player) {
     selectedScale = savedScale;
   }
 
-  attachButton.disabled = false;
-  attachButton.classList.toggle("is-pending", attachPending);
-
   if (!attachedTokenId) {
-    canRoll = false;
-    attachButton.classList.remove("is-attached");
-    tokenLabel.textContent = attachPending ? "Click a token… (Cancel)" : "Attach to Token";
-    paintDice();
-    return;
+    attachedTokenFallback = null;
+  } else {
+    const inCache = latestSceneItems.find(
+      (item) => item.id === attachedTokenId && item.layer === "CHARACTER",
+    );
+    if (inCache) {
+      attachedTokenFallback = inCache;
+    } else if (await OBR.scene.isReady()) {
+      const items = await OBR.scene.items.getItems([attachedTokenId]);
+      if (generation !== renderGeneration) return;
+      attachedTokenFallback = items[0]?.layer === "CHARACTER" ? items[0] : null;
+    } else {
+      attachedTokenFallback = null;
+    }
   }
 
-  let token = latestSceneItems.find(
-    (item) => item.id === attachedTokenId && item.layer === "CHARACTER",
-  );
-  if (!token && (await OBR.scene.isReady())) {
-    const items = await OBR.scene.items.getItems([attachedTokenId]);
-    if (generation !== renderGeneration) return;
-    token = items[0]?.layer === "CHARACTER" ? items[0] : null;
-  }
-
-  if (!token) {
-    canRoll = false;
-    attachButton.classList.remove("is-attached");
-    tokenLabel.textContent = attachPending
-      ? "Click a token… (Cancel)"
-      : "Token not on scene — Re-attach";
-    paintDice();
-    return;
-  }
-
-  canRoll = true;
-  attachButton.classList.add("is-attached");
-  const name = token.name || "Token";
-  tokenLabel.textContent = attachPending ? `Click a token… (${name})` : name;
+  paintKnightBanner();
   paintDice();
 }
 
@@ -418,6 +534,8 @@ clearPoolButton.addEventListener("click", () => {
 });
 
 attachButton.addEventListener("click", async () => {
+  if (!OBR.isAvailable) return;
+
   if (attachPending) {
     await OBR.player.setMetadata({
       [PENDING_KEY]: false,
@@ -426,12 +544,39 @@ attachButton.addEventListener("click", async () => {
     return;
   }
 
+  if (!canRoll) {
+    const candidate = getSelectedCandidate();
+    if (candidate) {
+      await OBR.player.setMetadata({
+        [TOKEN_KEY]: candidate.id,
+        [PENDING_KEY]: false,
+        [SNAPSHOT_KEY]: [],
+      });
+      OBR.notification.show(`Attached to ${candidate.name || "token"}`);
+      return;
+    }
+  }
+
   const selection = (await OBR.player.getSelection()) ?? [];
   await OBR.player.setMetadata({
     [PENDING_KEY]: true,
     [SNAPSHOT_KEY]: selection,
   });
   await OBR.player.deselect();
+});
+
+locateTokenButton.addEventListener("click", async () => {
+  if (!canRoll || !attachedTokenId || !OBR.isAvailable) return;
+  if (!(await OBR.scene.isReady())) return;
+
+  const myTokenDice = collectTokenDice(latestSceneItems, attachedTokenId, currentPlayerId);
+  const ids = [attachedTokenId, ...myTokenDice.map((die) => die.itemId)];
+  const [rawBounds, gridDpi] = await Promise.all([
+    OBR.scene.items.getItemBounds(ids),
+    OBR.scene.grid.getDpi(),
+  ]);
+  await OBR.player.select([attachedTokenId]);
+  await OBR.viewport.animateToBounds(padBounds(rawBounds, gridDpi * 6));
 });
 
 clearColorButton.addEventListener("click", async () => {
@@ -494,7 +639,7 @@ paintSoundButton();
 paintDice();
 
 OBR.onReady(async () => {
-  statusEl.hidden = true;
+  obrReady = true;
   applyTheme(await OBR.theme.getTheme());
   OBR.theme.onChange(applyTheme);
 
@@ -505,6 +650,7 @@ OBR.onReady(async () => {
     OBR.scene.isReady(),
   ]);
   currentPlayerId = playerId;
+  currentSelection = selection ?? [];
 
   if (sceneReady) {
     latestSceneItems = await OBR.scene.items.getItems();
@@ -515,10 +661,12 @@ OBR.onReady(async () => {
     if (unsubscribeScene) return;
     unsubscribeScene = OBR.scene.items.onChange((items) => {
       latestSceneItems = items;
-      paintTableSummary();
+      paintKnightBanner();
+      paintDice();
     });
     latestSceneItems = await OBR.scene.items.getItems();
-    paintTableSummary();
+    paintKnightBanner();
+    paintDice();
   };
 
   if (sceneReady) watchScene();
@@ -527,15 +675,17 @@ OBR.onReady(async () => {
       watchScene();
     } else {
       latestSceneItems = [];
+      attachedTokenFallback = null;
       if (unsubscribeScene) {
         unsubscribeScene();
         unsubscribeScene = null;
       }
-      paintTableSummary();
+      paintKnightBanner();
+      paintDice();
     }
   });
 
-  await render({ metadata, selection: selection ?? [] });
+  await render({ metadata, selection: currentSelection });
   OBR.player.onChange(render);
   preloadOtherColorPreviews();
 });
