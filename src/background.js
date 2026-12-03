@@ -18,6 +18,7 @@ import {
 } from "./dice.js";
 import {
   CLEAR_CHANNEL,
+  DIE_ACTION_CHANNEL,
   DIE_KEY,
   EXTENSION_ID,
   PENDING_KEY,
@@ -53,6 +54,27 @@ function preloadImage(url) {
   const img = new Image();
   img.decoding = "async";
   img.src = url;
+}
+
+function applyDieText(draft, mode) {
+  if (mode === "active") {
+    draft.text.plainText = "";
+    return;
+  }
+
+  draft.text.type = "PLAIN";
+  draft.text.plainText = mode === "bolster" ? "BOLSTER +1" : "SPENT";
+  draft.text.style = {
+    ...draft.text.style,
+    fontSize: 26,
+    fontWeight: 700,
+    fillColor: mode === "bolster" ? "#f3cf72" : "#e7e2d8",
+    fillOpacity: 0.92,
+    strokeColor: "#141210",
+    strokeOpacity: 0.95,
+    strokeWidth: 6,
+    textAlign: "CENTER",
+  };
 }
 
 function syncCachedPlayer(metadata) {
@@ -173,6 +195,7 @@ async function rollDicePool(requests) {
             phase: "rolling",
             ownerTokenId: tokenId,
             spent: false,
+            bolster: false,
             baseScale,
           },
         })
@@ -212,6 +235,7 @@ async function rollDicePool(requests) {
             phase: "rolling",
             ownerTokenId: tokenId,
             spent: false,
+            bolster: false,
             baseScale,
           },
         })
@@ -340,12 +364,13 @@ async function rerollItems(items) {
         draft.scale = { x: next.baseScale, y: next.baseScale };
       }
       draft.rotation = next.spin;
-      draft.text.plainText = "";
+      applyDieText(draft, "active");
       draft.name = `${next.spec.id} ${next.face}`;
       draft.description = `${next.color.label} ${next.spec.id} showing ${next.face}`;
       meta.face = next.face;
       meta.phase = "rolling";
       meta.spent = false;
+      meta.bolster = false;
     }
   });
 
@@ -398,9 +423,10 @@ async function toggleSpentItems(items) {
       const base = meta.baseScale ?? draft.scale?.x ?? 1;
       meta.baseScale = base;
       meta.spent = nextSpent;
+      meta.bolster = false;
       const nextScale = nextSpent ? base * SPENT_SCALE_FACTOR : base;
       draft.scale = { x: nextScale, y: nextScale };
-      draft.text.plainText = nextSpent ? "SPENT" : "";
+      applyDieText(draft, nextSpent ? "spent" : "active");
     }
   });
 }
@@ -425,12 +451,80 @@ async function nudgeDieFace(items, delta) {
       if (!draftMeta) continue;
       draftMeta.face = nextFace;
       draftMeta.phase = "landed";
+      if (draftMeta.bolster && nextFace < 4) {
+        draftMeta.bolster = false;
+        applyDieText(draft, "spent");
+      }
       draft.image.url = faceUrl;
       draft.image.mime = "image/webp";
       draft.name = `${spec.id} ${nextFace}`;
       draft.description = `${color.label} ${spec.id} showing ${nextFace}`;
     }
   });
+}
+
+async function handleDieAction(payload) {
+  const action = payload?.action;
+  const itemId = payload?.itemId;
+  if (!action || !itemId) return;
+  if (!(await OBR.scene.isReady())) return;
+
+  if (action === "reroll") {
+    const items = await OBR.scene.items.getItems([itemId]);
+    const landed = items.filter((item) => item.metadata?.[DIE_KEY]?.phase === "landed");
+    if (landed.length > 0) {
+      await rerollItems(landed);
+    }
+    return;
+  }
+
+  if (action === "spend") {
+    await OBR.scene.items.updateItems([itemId], (drafts) => {
+      for (const draft of drafts) {
+        const meta = draft.metadata?.[DIE_KEY];
+        if (!meta || meta.phase !== "landed") continue;
+        const base = meta.baseScale ?? draft.scale?.x ?? 1;
+        meta.baseScale = base;
+        if (!meta.spent) {
+          meta.spent = true;
+          meta.bolster = false;
+          const nextScale = base * SPENT_SCALE_FACTOR;
+          draft.scale = { x: nextScale, y: nextScale };
+          applyDieText(draft, "spent");
+        } else {
+          meta.spent = false;
+          meta.bolster = false;
+          draft.scale = { x: base, y: base };
+          applyDieText(draft, "active");
+        }
+      }
+    });
+    return;
+  }
+
+  if (action === "bolster") {
+    await OBR.scene.items.updateItems([itemId], (drafts) => {
+      for (const draft of drafts) {
+        const meta = draft.metadata?.[DIE_KEY];
+        if (!meta || meta.phase !== "landed") continue;
+        const base = meta.baseScale ?? draft.scale?.x ?? 1;
+        meta.baseScale = base;
+        if (meta.bolster) {
+          meta.spent = false;
+          meta.bolster = false;
+          draft.scale = { x: base, y: base };
+          applyDieText(draft, "active");
+        } else {
+          if (Number(meta.face) < 4) continue;
+          meta.spent = true;
+          meta.bolster = true;
+          const nextScale = base * SPENT_SCALE_FACTOR;
+          draft.scale = { x: nextScale, y: nextScale };
+          applyDieText(draft, "bolster");
+        }
+      }
+    });
+  }
 }
 
 async function clearDice(payload) {
@@ -634,6 +728,15 @@ OBR.onReady(async () => {
 
   OBR.broadcast.onMessage(CLEAR_CHANNEL, (event) => {
     clearDice(event.data);
+  });
+
+  OBR.broadcast.onMessage(DIE_ACTION_CHANNEL, async (event) => {
+    try {
+      await handleDieAction(event.data);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Die action failed.";
+      OBR.notification.show(message);
+    }
   });
 
   let unsubscribeScene = null;
