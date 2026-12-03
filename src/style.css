@@ -506,23 +506,153 @@
     display: none;
   }
 
-  .pool-bar {
-    display: flex;
-    gap: 6px;
+  .pool-tray {
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: color-mix(in oklab, var(--pigment-glow) 6%, var(--surface));
+    box-shadow: var(--well-shadow);
+    padding: 4px 6px;
   }
 
-  .pool-bar[hidden] {
+  .pool-idle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-block-size: 1.5rem;
+  }
+
+  .pool-idle[hidden],
+  .pool-active[hidden],
+  .pool-again-btn[hidden] {
     display: none;
+  }
+
+  .pool-hint {
+    font-size: 0.6875rem;
+    line-height: 1.2;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pool-again-btn {
+    flex-shrink: 0;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    line-height: 1.2;
+    min-block-size: 1.5rem;
+    padding: 0.125rem 0.4375rem;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface-raised);
+    color: var(--brass);
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .pool-again-btn:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--brass-fill) 18%, var(--surface-raised));
+    color: var(--text);
+  }
+
+  .pool-active {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .pool-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .pool-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-block-size: 1.375rem;
+    padding: 0.0625rem 0.375rem;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    color: var(--text);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    line-height: 1.15;
+    cursor: pointer;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .pool-chip:hover:not(:disabled) {
+    border-color: var(--gambit);
+    background: color-mix(in oklab, var(--gambit) 10%, var(--surface-raised));
+  }
+
+  .chip-dot {
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 999px;
+    background: var(--swatch);
+    border: 1px solid rgba(0, 0, 0, 0.28);
+    flex-shrink: 0;
+  }
+
+  .chip-x {
+    color: var(--muted);
+    font-size: 0.75rem;
+    line-height: 1;
+  }
+
+  .pool-chip:hover:not(:disabled) .chip-x {
+    color: var(--gambit);
+  }
+
+  .pool-controls {
+    display: flex;
+    align-items: stretch;
+    gap: 5px;
+  }
+
+  .pool-pin-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-block-size: 1.625rem;
+    padding: 0.1875rem 0.5rem;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    color: var(--muted);
+    font-size: 0.71875rem;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+  }
+
+  .pool-pin-btn:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--line-strong);
+  }
+
+  .pool-pin-btn[aria-pressed="true"] {
+    border-color: var(--brass);
+    background: color-mix(in oklab, var(--brass-fill) 22%, var(--surface-raised));
+    color: var(--brass);
   }
 
   .pool-roll-btn {
     flex: 1;
-    font-size: 0.78125rem;
+    font-size: 0.75rem;
     font-weight: 700;
-    line-height: 1.25;
-    min-block-size: 1.875rem;
-    padding: 0.3125rem 0.625rem;
-    border-radius: 8px;
+    line-height: 1.2;
+    min-block-size: 1.625rem;
+    padding: 0.1875rem 0.5625rem;
+    border-radius: 7px;
     border: 1px solid color-mix(in oklab, var(--brass) 65%, transparent);
     background: var(--brass-fill);
     color: var(--brass-ink);
@@ -540,23 +670,22 @@
   }
 
   .pool-clear-btn {
-    min-inline-size: 1.875rem;
-    min-block-size: 1.875rem;
-    font-size: 0.95rem;
+    min-inline-size: 1.625rem;
+    min-block-size: 1.625rem;
+    font-size: 0.9rem;
     line-height: 1;
-    padding: 0.125rem 0.375rem;
-    border-radius: 8px;
+    padding: 0.125rem 0.3125rem;
+    border-radius: 7px;
     border: 1px solid var(--line);
-    background: var(--surface);
+    background: var(--surface-raised);
     color: var(--muted);
     cursor: pointer;
     transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
   }
 
   .pool-clear-btn:hover:not(:disabled) {
-    color: var(--text);
-    border-color: var(--line-strong);
-    background: var(--surface-raised);
+    color: var(--gambit);
+    border-color: var(--gambit);
   }
 
   .readout {
@@ -692,6 +821,10 @@
 
     .die,
     .knight-attach-btn,
+    .pool-tray,
+    .pool-chip,
+    .pool-pin-btn,
+    .pool-clear-btn,
     .clear-btn,
     .clear-all-btn,
     .scale-group,

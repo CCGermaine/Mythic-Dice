@@ -10,14 +10,17 @@ import {
   COLORS,
   DEFAULT_COLOR,
   DEFAULT_SCALE,
+  MAX_POOL_SIZE,
   POPOVER_ORDER,
   SCALES,
   absoluteUrl,
   collectTokenDice,
   colorById,
   extractTokenPortraitUrl,
+  formatPoolShort,
   padBounds,
   previewPath,
+  sanitizePoolEntries,
   scaleById,
   summarizePool,
 } from "./dice.js";
@@ -26,6 +29,7 @@ import {
   COLOR_KEY,
   DIE_KEY,
   PENDING_KEY,
+  PINNED_POOL_KEY,
   ROLL_CHANNEL,
   SCALE_KEY,
   SNAPSHOT_KEY,
@@ -65,6 +69,13 @@ const LOCATE_ICON = `
     <line x1="12" y1="19" x2="12" y2="22" />
     <line x1="2" y1="12" x2="5" y2="12" />
     <line x1="19" y1="12" x2="22" y2="12" />
+  </svg>
+`;
+
+const PIN_ICON = `
+  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M12 17v5" />
+    <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h.5a1 1 0 0 0 0-2h-9a1 1 0 0 0 0 2H8a1 1 0 0 1 1 1z" />
   </svg>
 `;
 
@@ -148,9 +159,25 @@ app.innerHTML = `
 
     <div class="dice">${dieButtonsHtml}</div>
 
-    <div id="pool-bar" class="pool-bar" hidden>
-      <button id="roll-pool" type="button" class="pool-roll-btn">Roll Pool</button>
-      <button id="clear-pool" type="button" class="pool-clear-btn" aria-label="Clear queued pool" title="Clear queue">×</button>
+    <div id="pool-tray" class="pool-tray">
+      <div id="pool-idle" class="pool-idle">
+        <span class="pool-hint">Right-click or Shift+click to pool</span>
+        <button id="roll-again" type="button" class="pool-again-btn" hidden></button>
+      </div>
+      <div id="pool-active" class="pool-active" hidden>
+        <ul id="pool-chips" class="pool-chips" role="list" aria-label="Queued dice pool"></ul>
+        <div class="pool-controls">
+          <button
+            id="pin-pool"
+            type="button"
+            class="pool-pin-btn"
+            aria-pressed="false"
+            title="Keep Arms — keep this pool after rolling"
+          >${PIN_ICON}<span id="pin-pool-label">Keep</span></button>
+          <button id="roll-pool" type="button" class="pool-roll-btn">Roll Pool</button>
+          <button id="clear-pool" type="button" class="pool-clear-btn" aria-label="Clear queued pool" title="Clear pool">×</button>
+        </div>
+      </div>
     </div>
 
     <p id="readout" class="readout" aria-live="polite">Right-click dice to queue a pool</p>
@@ -173,7 +200,12 @@ const scaleButtons = [...document.querySelectorAll(".scale-btn")];
 const swatches = [...document.querySelectorAll(".swatch")];
 const pigmentNameEl = document.querySelector("#pigment-name");
 const dieButtons = [...document.querySelectorAll(".die")];
-const poolBar = document.querySelector("#pool-bar");
+const poolIdle = document.querySelector("#pool-idle");
+const rollAgainButton = document.querySelector("#roll-again");
+const poolActive = document.querySelector("#pool-active");
+const poolChipsEl = document.querySelector("#pool-chips");
+const pinPoolButton = document.querySelector("#pin-pool");
+const pinPoolLabel = document.querySelector("#pin-pool-label");
 const rollPoolButton = document.querySelector("#roll-pool");
 const clearPoolButton = document.querySelector("#clear-pool");
 const readoutEl = document.querySelector("#readout");
@@ -189,12 +221,14 @@ let currentPlayerId = null;
 let currentSelection = [];
 let obrReady = false;
 let canRoll = false;
-let lastRolledDie = null;
 let latestSceneItems = [];
 let currentAvatarUrl = null;
 
 // Queued pool entries: [{ die, color }]
 let queuedPool = [];
+let lastRolledPool = [];
+let isPoolPinned = false;
+let lastSyncedPinnedJson = null;
 
 tokenAvatar.addEventListener("error", () => {
   tokenAvatar.hidden = true;
@@ -299,6 +333,42 @@ function paintScaleButtons() {
   }
 }
 
+async function persistPinnedPool(entries) {
+  const clean = entries ? sanitizePoolEntries(entries) : [];
+  lastSyncedPinnedJson = JSON.stringify(clean);
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.player.setMetadata({
+      [PINNED_POOL_KEY]: clean.length > 0 ? clean : null,
+    });
+  }
+}
+
+function queueDie(dieId) {
+  if (!canRoll) return;
+  if (queuedPool.length >= MAX_POOL_SIZE) {
+    if (OBR.isAvailable) {
+      OBR.notification.show(`Pool limit is ${MAX_POOL_SIZE} dice.`);
+    }
+    return;
+  }
+  queuedPool.push({ die: dieId, color: selectedColor });
+  paintPool();
+  if (isPoolPinned) {
+    persistPinnedPool(queuedPool);
+  }
+}
+
+async function rollQueuedPool() {
+  if (!canRoll || queuedPool.length === 0) return;
+  const batch = queuedPool.map((entry) => ({ ...entry }));
+  lastRolledPool = batch;
+  if (!isPoolPinned) {
+    queuedPool = [];
+  }
+  paintPool();
+  await sendRoll(batch);
+}
+
 function paintPool() {
   const counts = new Map();
   for (const entry of queuedPool) {
@@ -316,12 +386,36 @@ function paintPool() {
     }
   }
 
-  if (queuedPool.length > 0 && canRoll) {
-    poolBar.hidden = false;
-    rollPoolButton.textContent = `Roll Pool (${queuedPool.length})`;
-  } else {
-    poolBar.hidden = true;
+  if (queuedPool.length === 0) {
+    poolIdle.hidden = false;
+    poolActive.hidden = true;
+    if (canRoll && lastRolledPool.length > 0) {
+      const notation = formatPoolShort(lastRolledPool);
+      rollAgainButton.textContent = `↻ Again (${notation})`;
+      rollAgainButton.hidden = false;
+    } else {
+      rollAgainButton.hidden = true;
+    }
+    return;
   }
+
+  poolIdle.hidden = true;
+  poolActive.hidden = false;
+
+  poolChipsEl.innerHTML = queuedPool
+    .map((entry, idx) => {
+      const color = colorById(entry.color) ?? COLORS[0];
+      return `<li><button type="button" class="pool-chip" data-pool-index="${idx}" aria-label="Remove ${color.label} ${entry.die} from pool"><span class="chip-dot" style="--swatch: ${color.swatch}" aria-hidden="true"></span><span>${entry.die}</span><span aria-hidden="true" class="chip-x">×</span></button></li>`;
+    })
+    .join("");
+
+  pinPoolButton.setAttribute("aria-pressed", isPoolPinned ? "true" : "false");
+  pinPoolLabel.textContent = isPoolPinned ? "Pinned" : "Keep";
+
+  rollPoolButton.disabled = !canRoll;
+  rollPoolButton.textContent = isPoolPinned
+    ? `Roll Arms (${queuedPool.length})`
+    : `Roll Pool (${queuedPool.length})`;
 }
 
 function paintTableSummary() {
@@ -444,6 +538,18 @@ async function render(player) {
     selectedScale = savedScale;
   }
 
+  const incomingPinned = sanitizePoolEntries(player.metadata?.[PINNED_POOL_KEY]);
+  const incomingJson = JSON.stringify(incomingPinned);
+  if (incomingJson !== lastSyncedPinnedJson) {
+    lastSyncedPinnedJson = incomingJson;
+    if (incomingPinned.length > 0) {
+      queuedPool = incomingPinned;
+      isPoolPinned = true;
+    } else if (isPoolPinned) {
+      isPoolPinned = false;
+    }
+  }
+
   if (!attachedTokenId) {
     attachedTokenFallback = null;
   } else {
@@ -503,34 +609,66 @@ for (const swatch of swatches) {
 }
 
 for (const button of dieButtons) {
-  button.addEventListener("click", async () => {
+  button.addEventListener("click", async (event) => {
     if (!canRoll || !OBR.isAvailable) return;
-    lastRolledDie = button.dataset.die;
+    if (event.shiftKey) {
+      queueDie(button.dataset.die);
+      return;
+    }
+    const entry = { die: button.dataset.die, color: selectedColor };
+    lastRolledPool = [entry];
     button.classList.remove("is-pop");
     void button.offsetWidth;
     button.classList.add("is-pop");
-    await sendRoll([{ die: button.dataset.die, color: selectedColor }]);
+    paintPool();
+    await sendRoll([entry]);
   });
 
   button.addEventListener("contextmenu", (event) => {
     event.preventDefault();
-    if (!canRoll) return;
-    queuedPool.push({ die: button.dataset.die, color: selectedColor });
-    paintPool();
+    queueDie(button.dataset.die);
   });
 }
 
-rollPoolButton.addEventListener("click", async () => {
-  if (!canRoll || queuedPool.length === 0) return;
-  const batch = queuedPool;
-  queuedPool = [];
-  paintPool();
-  await sendRoll(batch);
+rollAgainButton.addEventListener("click", async () => {
+  if (!canRoll || lastRolledPool.length === 0) return;
+  await sendRoll(lastRolledPool.map((entry) => ({ ...entry })));
 });
 
-clearPoolButton.addEventListener("click", () => {
-  queuedPool = [];
+poolChipsEl.addEventListener("click", async (event) => {
+  const chip = event.target.closest(".pool-chip");
+  if (!chip) return;
+  const idx = Number(chip.dataset.poolIndex);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= queuedPool.length) return;
+  queuedPool.splice(idx, 1);
+  if (queuedPool.length === 0 && isPoolPinned) {
+    isPoolPinned = false;
+    await persistPinnedPool(null);
+  } else if (isPoolPinned) {
+    await persistPinnedPool(queuedPool);
+  }
   paintPool();
+});
+
+pinPoolButton.addEventListener("click", async () => {
+  if (queuedPool.length === 0) return;
+  isPoolPinned = !isPoolPinned;
+  paintPool();
+  await persistPinnedPool(isPoolPinned ? queuedPool : null);
+});
+
+rollPoolButton.addEventListener("click", async () => {
+  await rollQueuedPool();
+});
+
+clearPoolButton.addEventListener("click", async () => {
+  const wasPinned = isPoolPinned;
+  queuedPool = [];
+  isPoolPinned = false;
+  paintPool();
+  if (wasPinned) {
+    await persistPinnedPool(null);
+  }
 });
 
 attachButton.addEventListener("click", async () => {
@@ -612,8 +750,25 @@ window.addEventListener("keydown", async (event) => {
     return;
   }
 
-  if (event.key === "Escape") {
+  if (event.key === "Backspace" || event.key === "Delete") {
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
     if (queuedPool.length > 0) {
+      event.preventDefault();
+      queuedPool.pop();
+      if (queuedPool.length === 0 && isPoolPinned) {
+        isPoolPinned = false;
+        await persistPinnedPool(null);
+      } else if (isPoolPinned) {
+        await persistPinnedPool(queuedPool);
+      }
+      paintPool();
+    }
+    return;
+  }
+
+  if (event.key === "Escape") {
+    if (queuedPool.length > 0 && !isPoolPinned) {
       queuedPool = [];
       paintPool();
     } else if (attachPending && OBR.isAvailable) {
@@ -625,12 +780,9 @@ window.addEventListener("keydown", async (event) => {
   if (event.key === " " && canRoll && document.activeElement === document.body) {
     event.preventDefault();
     if (queuedPool.length > 0) {
-      const batch = queuedPool;
-      queuedPool = [];
-      paintPool();
-      await sendRoll(batch);
-    } else if (lastRolledDie) {
-      await sendRoll([{ die: lastRolledDie, color: selectedColor }]);
+      await rollQueuedPool();
+    } else if (lastRolledPool.length > 0) {
+      await sendRoll(lastRolledPool.map((entry) => ({ ...entry })));
     }
   }
 });
