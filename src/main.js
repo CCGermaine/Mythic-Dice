@@ -16,7 +16,7 @@ import {
   absoluteUrl,
   collectTokenDice,
   colorById,
-  extractTokenPortraitUrl,
+  extractTokenPortrait,
   formatPoolShort,
   padBounds,
   previewPath,
@@ -156,6 +156,7 @@ app.innerHTML = `
       <button id="attach" type="button" class="knight-attach-btn" disabled>
         <span class="knight-medallion" aria-hidden="true">
           <img id="token-avatar" alt="" hidden />
+          <video id="token-video" autoplay loop muted playsinline disablepictureinpicture hidden></video>
           ${SHIELD_ICON}
         </span>
         <span class="knight-copy">
@@ -232,6 +233,7 @@ app.innerHTML = `
 
 const attachButton = document.querySelector("#attach");
 const tokenAvatar = document.querySelector("#token-avatar");
+const tokenVideo = document.querySelector("#token-video");
 const tokenShield = document.querySelector("#token-shield");
 const tokenLabel = document.querySelector("#token-label");
 const tokenSublabel = document.querySelector("#token-sublabel");
@@ -275,7 +277,8 @@ let currentSelection = [];
 let obrReady = false;
 let canRoll = false;
 let latestSceneItems = [];
-let currentAvatarUrl = null;
+let currentAvatarKey = null;
+let currentAvatarPortrait = null;
 
 // Queued pool entries: [{ die, color }]
 let queuedPool = [];
@@ -299,26 +302,89 @@ function announce(message) {
   }
 }
 
+function clearVideoPortrait() {
+  tokenVideo.pause();
+  tokenVideo.hidden = true;
+  if (tokenVideo.hasAttribute("src")) {
+    tokenVideo.removeAttribute("src");
+    tokenVideo.load();
+  }
+}
+
+function prefersReducedMotion() {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function showVideoPortrait(url) {
+  tokenAvatar.hidden = true;
+  tokenAvatar.removeAttribute("src");
+  tokenVideo.muted = true;
+  tokenVideo.src = url;
+  tokenVideo.load();
+  tokenVideo.hidden = false;
+  tokenShield.hidden = true;
+  if (!prefersReducedMotion()) {
+    tokenVideo.play().catch(() => {});
+  }
+}
+
 tokenAvatar.addEventListener("error", () => {
   tokenAvatar.hidden = true;
+  if (currentAvatarPortrait && !currentAvatarPortrait.retriedVideo && !currentAvatarPortrait.explicitImage) {
+    currentAvatarPortrait.retriedVideo = true;
+    showVideoPortrait(currentAvatarPortrait.url);
+    return;
+  }
   tokenShield.hidden = false;
 });
 
+tokenVideo.addEventListener("error", () => {
+  clearVideoPortrait();
+  tokenShield.hidden = false;
+});
+
+tokenVideo.addEventListener("loadeddata", () => {
+  if (prefersReducedMotion()) {
+    tokenVideo.pause();
+  }
+});
+
 function setKnightPortrait(token) {
-  const url = extractTokenPortraitUrl(token);
-  if (url) {
-    if (currentAvatarUrl !== url) {
-      currentAvatarUrl = url;
-      tokenAvatar.src = url;
-    }
-    tokenAvatar.hidden = false;
-    tokenShield.hidden = true;
-  } else {
-    currentAvatarUrl = null;
+  const portrait = extractTokenPortrait(token);
+  if (!portrait) {
+    currentAvatarKey = null;
+    currentAvatarPortrait = null;
     tokenAvatar.hidden = true;
     tokenAvatar.removeAttribute("src");
+    clearVideoPortrait();
     tokenShield.hidden = false;
+    return;
   }
+
+  const nextKey = `${portrait.kind}:${portrait.url}`;
+  if (currentAvatarKey === nextKey) return;
+
+  const mime = typeof token?.image?.mime === "string" ? token.image.mime.trim().toLowerCase() : "";
+  currentAvatarKey = nextKey;
+  currentAvatarPortrait = {
+    url: portrait.url,
+    explicitImage: mime.startsWith("image/"),
+    retriedVideo: false,
+  };
+
+  if (portrait.kind === "video") {
+    showVideoPortrait(portrait.url);
+    return;
+  }
+
+  clearVideoPortrait();
+  tokenAvatar.src = portrait.url;
+  tokenAvatar.hidden = false;
+  tokenShield.hidden = true;
 }
 
 function getSelectedCandidate() {

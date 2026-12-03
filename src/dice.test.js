@@ -10,6 +10,7 @@ import {
   absoluteUrl,
   collectTokenDice,
   computeSpawnPoint,
+  extractTokenPortrait,
   extractTokenPortraitUrl,
   facePath,
   formatPoolShort,
@@ -180,6 +181,41 @@ test("extractTokenPortraitUrl validates CHARACTER layer and non-empty URL", () =
   assert.equal(extractTokenPortraitUrl({ layer: "CHARACTER", image: { url: "   " } }), null);
   assert.equal(extractTokenPortraitUrl({ layer: "CHARACTER" }), null);
   assert.equal(extractTokenPortraitUrl(null), null);
+});
+
+test("extractTokenPortrait distinguishes WebM/video tokens from GIF/static image tokens", () => {
+  assert.deepEqual(
+    extractTokenPortrait({
+      layer: "CHARACTER",
+      image: { url: "https://images.owlbear.rodeo/opaque-uuid-123", mime: "video/webm" },
+    }),
+    { url: "https://images.owlbear.rodeo/opaque-uuid-123", kind: "video" },
+  );
+  assert.deepEqual(
+    extractTokenPortrait({
+      layer: "CHARACTER",
+      image: { url: "https://cdn.example/manny.webm?v=2" },
+    }),
+    { url: "https://cdn.example/manny.webm?v=2", kind: "video" },
+  );
+  assert.deepEqual(
+    extractTokenPortrait({
+      layer: "CHARACTER",
+      image: { url: "https://images.owlbear.rodeo/opaque-gif", mime: "image/gif" },
+    }),
+    { url: "https://images.owlbear.rodeo/opaque-gif", kind: "image" },
+  );
+  assert.deepEqual(
+    extractTokenPortrait({
+      layer: "CHARACTER",
+      image: { url: "https://cdn.example/knight.gif" },
+    }),
+    { url: "https://cdn.example/knight.gif", kind: "image" },
+  );
+  assert.equal(
+    extractTokenPortrait({ layer: "PROP", image: { url: "https://cdn.example/x.webm", mime: "video/webm" } }),
+    null,
+  );
 });
 
 test("padBounds enforces minimum tactical span, preserves center, and pads wide clusters", () => {

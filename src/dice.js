@@ -166,6 +166,8 @@ export function formatPoolShort(entries) {
     .join("+");
 }
 
+const VIDEO_URL_RE = /\.(?:webm|mp4|m4v|ogv)(?:[?#]|$)/i;
+
 /**
  * Extract a trimmed portrait URL for CHARACTER tokens, returning null otherwise.
  */
@@ -174,6 +176,19 @@ export function extractTokenPortraitUrl(token) {
   if (typeof token?.image?.url !== "string") return null;
   const trimmed = token.image.url.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Extract portrait URL and media kind ("video" for WebM/MP4/etc., "image" for PNG/WebP/GIF)
+ * for CHARACTER tokens so animated video tokens render via <video> and GIF/images via <img>.
+ */
+export function extractTokenPortrait(token) {
+  const url = extractTokenPortraitUrl(token);
+  if (!url) return null;
+
+  const mime = typeof token?.image?.mime === "string" ? token.image.mime.trim().toLowerCase() : "";
+  const isVideo = mime.startsWith("video/") || (!mime.startsWith("image/") && VIDEO_URL_RE.test(url));
+  return { url, kind: isVideo ? "video" : "image" };
 }
 
 /**
